@@ -25,6 +25,9 @@
     save: (revision, orders) => client.rpc('fleximp_save_orders', {
       expected_revision: revision, proposed_orders: orders
     }),
+    history: orderId => client.rpc('fleximp_order_history', {p_order_id: orderId}),
+    invitations: () => client.functions.invoke('fleximp-invite', {body: {action: 'list'}}),
+    invite: (email, role) => client.functions.invoke('fleximp-invite', {body: {action: 'send', email, role}}),
     members: () => client.rpc('fleximp_members'),
     setMember: (email, role) => client.rpc('fleximp_set_member', {
       member_email: email, new_role: role

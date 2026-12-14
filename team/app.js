@@ -24,7 +24,26 @@
       let activeUser = null, epoch = 0, writeSeq = 0, pullId = 0, pullInProgress = false;
       let cloudRole = null, cloudRevision = null, saving = false, modalRevision = null;
       let unsavedOrders = null;
-      let orders = [];
+      let orders = [], historyRequest = 0, inviteRequest = 0, inviting = false, inviteReady = false;
+      let attentionDate = '';
+      const workDateFormatter = new Intl.DateTimeFormat('en', {
+        timeZone: 'Indian/Antananarivo', year: 'numeric', month: '2-digit', day: '2-digit'
+      });
+      function workDate() {
+        const parts = Object.fromEntries(workDateFormatter.formatToParts(new Date()).map(p => [p.type, p.value]));
+        return [parts.year, parts.month, parts.day].join('-');
+      }
+
+      function attention(order, today) {
+        const delivered = order.status === 'Delivered';
+        const dates = order.status === 'In Production' ? [order.etd, order.eta, order.inHouse] : [order.eta, order.inHouse];
+        return {
+          late: !delivered && dates.some(date => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && date < today),
+          unpaid: order.paid === 'Pending',
+          missing: !delivered && (!String(order.followUpOwner ?? '').trim() || !String(order.nextAction ?? '').trim())
+        };
+      }
+      const attentionLabels = {late: 'Overdue', unpaid: 'Unpaid', missing: 'Follow-up missing'};
 
       function controls() {
         byId('role-label').textContent = cloudRole ? cloudRole[0].toUpperCase() + cloudRole.slice(1) : '';
@@ -39,11 +58,15 @@
           byId(id).disabled = !mayEdit();
         }
         for (const el of byId('orders-tbody').querySelectorAll('[data-action]')) {
-          el.disabled = !mayEdit();
+          el.disabled = el.dataset.action === 'history' ? !cloudRole : !mayEdit();
           if (el.dataset.action === 'delete') el.hidden = !isAdmin();
         }
         byId('order-form').querySelector('[type=submit]').disabled = !mayEdit();
-        if (!isAdmin() && byId('team-dialog').open) byId('team-dialog').close();
+        if (!isAdmin() && byId('team-dialog').open) {
+          byId('team-dialog').close();
+          clearInvitations();
+        }
+        byId('send-invite').disabled = !isAdmin() || !inviteReady || inviting;
       }
 
       function applyState(state) {
@@ -51,7 +74,9 @@
             !Number.isInteger(state.revision) || !Array.isArray(state.orders)) {
           throw new Error('Invalid workspace response');
         }
-        const changed = cloudRevision !== state.revision || cloudRole !== state.role;
+        const today = workDate();
+        const changed = cloudRevision !== state.revision || cloudRole !== state.role || attentionDate !== today;
+        attentionDate = today;
         cloudRole = state.role;
         cloudRevision = state.revision;
         orders = state.orders;
@@ -67,11 +92,14 @@
         cloudRevision = null;
         orders = [];
         unsavedOrders = null;
+        byId('filter-attention').value = 'all';
         renderAll(); // Remove signed-in data from the page when access ends.
         controls();
         closeModal();
         byId('order-form').reset();
         byId('team-form').reset();
+        clearInvitations();
+        clearHistory();
         byId('team-list').replaceChildren();
         byId('filter-search').value = '';
         byId('workspace').classList.add('hidden');
@@ -188,6 +216,159 @@
         }
       }
 
+      const historyLabels = {
+        etd: 'Departure date', baseEta: 'Original arrival date', eta: 'Arrival date', inHouse: 'In-house date',
+        exemption: 'Delay reason', delayDays: 'Delay days', status: 'Shipment status',
+        paid: 'Payment status', followUpOwner: 'Follow-up owner', nextAction: 'Next action'
+      };
+      function clearHistory() {
+        historyRequest += 1;
+        const dialog = byId('history-dialog');
+        if (dialog.open) dialog.close();
+        byId('history-title').textContent = 'Order history';
+        byId('history-message').textContent = '';
+        byId('history-list').replaceChildren();
+      }
+      byId('history-dialog').addEventListener('close', () => {
+        if (!byId('history-dialog').open) clearHistory();
+      });
+      const historyValue = (field, value) => {
+        if (value == null || value === '') return 'Not set';
+        if (['etd','baseEta','eta','inHouse'].includes(field) && /^\d{4}-\d{2}-\d{2}$/.test(value)) return formatDDMMYY(value);
+        if (field === 'paid' && value === 'Pending') return 'Unpaid';
+        return ['string','number','boolean'].includes(typeof value) ? String(value) : 'Not set';
+      };
+      async function openHistory(order) {
+        if (!cloudRole) return;
+        const ticket = epoch, request = ++historyRequest;
+        const dialog = byId('history-dialog'), message = byId('history-message'), list = byId('history-list');
+        byId('history-title').textContent = 'Order history · ' + order.ypo;
+        list.replaceChildren();
+        message.textContent = 'Loading history…';
+        dialog.showModal();
+        const current = () => ticket === epoch && request === historyRequest && dialog.open && cloudRole;
+        try {
+          const {data, error} = await cloud.history(order.id);
+          if (!current()) return;
+          if (error || !Array.isArray(data)) throw error || Error('Invalid history');
+          message.textContent = data.length ? 'Latest recorded changes' : 'No changes recorded since history was enabled.';
+          for (const event of data) {
+            const li = document.createElement('li');
+            const author = document.createElement('p');
+            author.className = 'font-semibold';
+            const timestamp = new Date(event.occurred_at);
+            author.textContent = (event.actor_email || 'Unknown user') + (Number.isNaN(timestamp.valueOf()) ? '' :
+              ' · ' + timestamp.toLocaleString('en-GB', {timeZone:'Indian/Antananarivo', dateStyle:'medium', timeStyle:'short'}) + ' (Madagascar)');
+            li.className = 'py-2';
+            li.append(author);
+            const eventLabel = {created:'Order added', updated:'Order updated', deleted:'Order deleted'};
+            if (Object.hasOwn(eventLabel,event.event_type)) {
+              const summary = document.createElement('p');
+              summary.textContent = eventLabel[event.event_type];
+              li.append(summary);
+            }
+            for (const [key, change] of Object.entries(event.changes || {})) {
+              if (!Object.hasOwn(historyLabels,key) || !change || typeof change !== 'object') continue;
+              const detail = document.createElement('p');
+              detail.textContent = historyLabels[key] + ': ' + historyValue(key,change.old) + ' → ' + historyValue(key,change.new);
+              li.append(detail);
+            }
+            list.append(li);
+          }
+        } catch {
+          if (current()) message.textContent = 'Order history is unavailable. Try again later.';
+        }
+      }
+      function clearInvitations() {
+        if (byId('team-dialog').open && isAdmin()) return;
+        inviteRequest += 1;
+        inviteReady = false;
+        inviting = false;
+        byId('invite-form').reset();
+        byId('invite-list').replaceChildren();
+        byId('invite-message').textContent = '';
+        byId('send-invite').disabled = true;
+      }
+      const invitationStatuses = {sending:'Sending', pending:'Pending acceptance', accepted:'Accepted', needs_attention:'Needs attention'};
+      async function loadInvitations() {
+        const ticket = epoch, request = ++inviteRequest;
+        const current = () => ticket === epoch && request === inviteRequest && isAdmin() && byId('team-dialog').open;
+        try {
+          const {data, error} = await cloud.invitations();
+          if (!current()) return;
+          if (error || !Array.isArray(data?.invitations)) throw error || Error('Invalid invitation list');
+          inviteReady = data.delivery_ready === true;
+          if (!inviteReady) byId('invite-message').textContent = 'Sending is off until an approved email sender is configured.';
+          const list = byId('invite-list');
+          list.replaceChildren();
+          for (const invite of data.invitations) {
+            const li = document.createElement('li');
+            li.className = 'py-2';
+            li.textContent = invite.email + ' · ' + invite.role + ' · ' +
+              (Object.hasOwn(invitationStatuses,invite.status) ? invitationStatuses[invite.status] : 'Unknown');
+            list.append(li);
+          }
+          if (!list.childElementCount) {
+            const li = document.createElement('li');
+            li.textContent = 'No invitations sent from FLEXIMP yet.';
+            list.append(li);
+          }
+        } catch {
+          if (current()) {
+            inviteReady = false;
+            byId('invite-message').textContent = 'Invitations unavailable. Check the team email setup.';
+          }
+        } finally {
+          if (current()) controls();
+        }
+      }
+      async function sendInvitation(event) {
+        event.preventDefault();
+        if (!isAdmin() || !inviteReady || inviting) return;
+        const email = byId('invite-email').value.trim().toLowerCase(), role = byId('invite-role').value;
+        const msg = byId('invite-message');
+        if (!/^[^\s@]+@(?:flexknit\.com|accord-knits\.com)$/.test(email)) {
+          msg.textContent = 'Use a Flexknit or Accord Knits work address.';
+          return;
+        }
+        if (!['viewer','editor'].includes(role)) return;
+        if (!window.confirm('Send a FLEXIMP ' + role + ' invitation to ' + email + '?')) return;
+        const ticket = epoch, request = inviteRequest;
+        const current = () => ticket === epoch && request === inviteRequest && isAdmin() && byId('team-dialog').open;
+        inviting = true;
+        controls();
+        msg.textContent = 'Sending invitation…';
+        try {
+          const {data, error} = await cloud.invite(email, role);
+          let code = data?.code;
+          if (error?.context && typeof error.context.json === 'function') {
+            try { code = (await error.context.json()).code; } catch { /* status unknown */ }
+          }
+          if (!current()) return;
+          if (error || data?.invitation?.status !== 'pending') {
+            msg.textContent = ({
+              delivery_unavailable:'Supabase could not send the invitation. Check the team email setup.',
+              already_registered:'That account already exists or has an invitation. Check the lists below.',
+              invite_locked:'An invitation is already in progress. Check the list before trying again.',
+              invalid_email:'Use a Flexknit or Accord Knits work address.',
+              not_admin:'Only a FLEXIMP Admin can invite someone.'
+            })[code] || 'The send was not confirmed. Check the invitation list before trying again.';
+          } else {
+            msg.textContent = 'Invitation sent to ' + email + '. Acceptance is still pending.';
+            byId('invite-form').reset();
+            void loadTeam();
+          }
+        } catch {
+          if (current()) msg.textContent = 'The send was not confirmed. Check the invitation list before trying again.';
+        } finally {
+          if (current()) {
+            inviting = false;
+            controls();
+            void loadInvitations();
+          }
+        }
+      }
+
       function startCloud() {
         const message = byId('session-message');
         byId('send-link').disabled = !cloud;
@@ -239,8 +420,11 @@
           byId('team-message').textContent = '';
           byId('team-dialog').showModal();
           void loadTeam();
+          void loadInvitations();
         });
         byId('close-team').addEventListener('click', () => byId('team-dialog').close());
+        byId('team-dialog').addEventListener('close', clearInvitations);
+        byId('invite-form').addEventListener('submit', sendInvitation);
         byId('team-form').addEventListener('submit', async event => {
           event.preventDefault();
           if (!isAdmin()) return;
@@ -302,7 +486,7 @@
           }
           ids.add(order.id);
           const clean = {};
-          const fields = ['id', 'ypo', 'focus', 'supplier', 'origin', 'payment', 'mode', 'etd', 'baseEta', 'eta', 'inHouse', 'exemption', 'carrier', 'buyer', 'status', 'paid'];
+          const fields = ['id', 'ypo', 'focus', 'supplier', 'origin', 'payment', 'mode', 'etd', 'baseEta', 'eta', 'inHouse', 'exemption', 'carrier', 'buyer', 'status', 'paid', 'followUpOwner', 'nextAction'];
           for (const name of fields) {
             if (!Object.hasOwn(order, name)) continue;
             if (typeof order[name] !== 'string') throw new Error('Invalid text field');
@@ -400,14 +584,19 @@
         const sup = document.getElementById('filter-supplier').value;
         const mode = document.getElementById('filter-mode').value;
         const pay = document.getElementById('filter-pay').value;
+        const priority = byId('filter-attention').value, today = workDate();
         return orders.filter(o => {
+          if (priority !== 'all') {
+            const flags = attention(o,today);
+            if (priority === 'any' ? !Object.values(flags).some(Boolean) : !flags[priority]) return false;
+          }
           if (sup !== 'ALL' && o.supplier !== sup) return false;
           if (mode !== 'ALL' && o.mode !== mode) return false;
           const ex = document.getElementById('filter-exemption').value;
           if (ex !== 'ALL' && (o.exemption || 'No Delay') !== ex) return false;
           if (pay !== 'ALL' && o.paid !== pay) return false;
           if (q) {
-            const hay = `${o.ypo} ${o.focus} ${o.supplier} ${o.payment} ${o.carrier} ${o.buyer || ''}`.toLowerCase();
+            const hay = `${o.ypo} ${o.focus} ${o.supplier} ${o.payment} ${o.carrier} ${o.buyer || ''} ${o.followUpOwner || ''} ${o.nextAction || ''}`.toLowerCase();
             if (!hay.includes(q)) return false;
           }
           return true;
@@ -425,7 +614,9 @@
       }
 
       function renderTable() {
-        const rows = getFiltered();
+        const rows = getFiltered(), today = workDate();
+        const count = orders.filter(order => Object.values(attention(order,today)).some(Boolean)).length;
+        byId('attention-count').textContent = count ? '(' + count + ')' : '';
         const tbody = document.getElementById('orders-tbody');
         const empty = document.getElementById('orders-empty');
 
@@ -522,7 +713,13 @@
                   <option value="Delivered" ${o.status === 'Delivered' ? 'selected' : ''}>Delivered</option>
                 </select>
               </td>
+              <td class="py-2 px-1 text-xs work-wrap">
+                ${Object.entries(attention(o,today)).filter(([,yes]) => yes).map(([key]) => '<span class="work-pill">' + attentionLabels[key] + '</span>').join('')}
+                ${o.followUpOwner ? '<div class="font-semibold">' + escapeHTML(o.followUpOwner) + '</div>' : ''}
+                ${o.nextAction ? '<div>' + escapeHTML(o.nextAction) + '</div>' : ''}
+              </td>
               <td class="py-2 px-1 text-right whitespace-nowrap">
+                <button type="button" data-action="history" data-id="${escapeHTML(o.id)}" class="mr-1.5 text-[11px] font-medium text-blue-700">History</button>
                 <button type="button" data-action="edit" data-id="${escapeHTML(o.id)}" class="text-[11px] text-blue-600 hover:text-blue-800 font-medium mr-1.5">Edit</button>
                 <button type="button" data-action="delete" data-id="${escapeHTML(o.id)}" class="text-[11px] text-rose-600 hover:text-rose-800 font-medium">Del</button>
               </td>
@@ -560,6 +757,8 @@
         document.getElementById('f-buyer').value = item ? (item.buyer || '') : '';
         document.getElementById('f-usd').value = item ? item.usd : '';
         document.getElementById('f-paid').value = item ? item.paid : 'Pending';
+        byId('f-follow-up-owner').value = item?.followUpOwner || '';
+        byId('f-next-action').value = item?.nextAction || '';
         document.getElementById('order-modal').classList.remove('hidden');
       }
 
@@ -583,7 +782,9 @@
           'Buyer Name': o.buyer || '',
           'Invoice Value (USD)': Number(o.usd || 0),
           'Payment Status': o.paid,
-          'Shipment Status': o.status
+          'Shipment Status': o.status,
+          'Follow-up Owner': o.followUpOwner || '',
+          'Next Action': o.nextAction || ''
         }));
         if (typeof XLSX !== 'undefined') {
           const wb = XLSX.utils.book_new();
@@ -669,7 +870,9 @@
               buyer: String(r['Buyer Name'] || r['Buyer'] || '').trim(),
               usd: Number(r['Invoice Value (USD)'] || r['USD'] || 0) || 0,
               paid: String(r['Payment Status'] || '').toLowerCase() === 'paid' ? 'Paid' : 'Pending',
-              status: String(r['Shipment Status'] || 'In Transit').trim()
+              status: String(r['Shipment Status'] || 'In Transit').trim(),
+              followUpOwner: String(r['Follow-up Owner'] || '').trim().slice(0,254),
+              nextAction: String(r['Next Action'] || '').trim().slice(0,300)
             }));
             if (await replaceOrders([...imported, ...orders], expected)) {
               showToast(`Imported ${imported.length} order(s)`);
@@ -733,16 +936,18 @@
         if (await replaceOrders(restored, expected)) showToast('Restored ' + restored.length + ' order(s)');
       });
 
-      ['filter-search', 'filter-supplier', 'filter-mode', 'filter-exemption', 'filter-pay'].forEach(id => {
+      ['filter-search', 'filter-supplier', 'filter-mode', 'filter-exemption', 'filter-pay', 'filter-attention'].forEach(id => {
         document.getElementById(id).addEventListener('input', renderTable);
         document.getElementById(id).addEventListener('change', renderTable);
       });
 
       byId('orders-tbody').addEventListener('click', async event => {
         const button = event.target.closest('button[data-action]');
-        if (!button || !mayEdit()) return;
+        if (!button || !cloudRole) return;
         const order = orders.find(x => x.id === button.dataset.id);
         if (!order) return;
+        if (button.dataset.action === 'history') { await openHistory(order); return; }
+        if (!mayEdit()) return;
         if (button.dataset.action === 'edit') openModal(order);
         if (button.dataset.action === 'delete' && isAdmin() &&
             window.confirm('Delete order ' + order.ypo + ' for the entire team?')) {
@@ -823,7 +1028,9 @@
           buyer: document.getElementById('f-buyer').value.trim(),
           usd: Number(document.getElementById('f-usd').value) || 0,
           status: document.getElementById('f-status').value,
-          paid: document.getElementById('f-paid').value
+          paid: document.getElementById('f-paid').value,
+          followUpOwner: byId('f-follow-up-owner').value.trim(),
+          nextAction: byId('f-next-action').value.trim()
         };
         if (previous && previous.eta === rec.eta && previous.exemption === rec.exemption) {
           rec.delayDays = previous.delayDays || 0;

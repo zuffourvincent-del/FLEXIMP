@@ -16,6 +16,11 @@
       background-color: rgba(15, 23, 42, 0.55);
       backdrop-filter: blur(2px);
     }
+    .work-pill { display: inline-block; margin: 0 .2rem .15rem 0; border-radius: .375rem; background: #fef3c7; color: #78350f; padding: .125rem .3rem; font-size: .7rem; line-height: 1.2; }
+    .work-dialog { width: min(94vw, 36rem); max-height: 86vh; overflow: auto; margin: auto; }
+    #order-modal > div { max-height: calc(100dvh - 2rem); overflow-y: auto; }
+    #orders-tbody .work-wrap { min-width: 8rem; max-width: 14rem; }
+    .work-wrap { white-space: normal; overflow-wrap: anywhere; }
     @page { size: landscape; margin: 10mm; }
   </style>
 </head>
@@ -131,6 +136,17 @@
       </div>
     </section>
 
+    <section aria-labelledby="attention-heading" class="rounded-xl border border-slate-200 bg-white p-3">
+      <h2 id="attention-heading" class="font-semibold">Needs attention <span id="attention-count" class="text-blue-700"></span></h2>
+      <p class="my-2 text-sm text-slate-600">Overdue shipment dates, unpaid orders, and open orders missing an owner or next action.</p>
+      <label for="filter-attention" class="text-sm font-medium">Show</label>
+      <select id="filter-attention" class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm">
+        <option value="all">All orders</option><option value="any">Needs attention</option>
+        <option value="late">Overdue shipments</option><option value="unpaid">Unpaid orders</option>
+        <option value="missing">Missing follow-up</option>
+      </select>
+    </section>
+
     <!-- Transit Time Legend -->
     <section class="bg-white rounded-xl border border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
       <div class="flex items-center gap-1.5 font-semibold text-slate-700">
@@ -164,6 +180,7 @@
               <th class="py-2 px-1 whitespace-nowrap">Exemptions</th>
               <th class="py-2 px-1 whitespace-nowrap">Liner / Air</th>
               <th class="py-2 px-1 whitespace-nowrap">Status</th>
+              <th class="py-2 px-1 whitespace-nowrap">Follow-up</th>
               <th class="py-2 px-1 text-right whitespace-nowrap">Actions</th>
             </tr>
           </thead>
@@ -292,6 +309,17 @@
           </div>
         </div>
 
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-slate-100 pt-2">
+          <div>
+            <label for="f-follow-up-owner" class="block text-xs font-medium text-slate-700 mb-1">Follow-up owner</label>
+            <input id="f-follow-up-owner" maxlength="254" type="text" placeholder="Team member or work email" class="w-full rounded-lg border border-slate-300 px-3 py-2">
+          </div>
+          <div>
+            <label for="f-next-action" class="block text-xs font-medium text-slate-700 mb-1">Next action</label>
+            <input id="f-next-action" maxlength="300" type="text" placeholder="e.g. Confirm revised ETA" class="w-full rounded-lg border border-slate-300 px-3 py-2">
+          </div>
+        </div>
+
         <div class="pt-3 flex justify-end gap-2 border-t border-slate-200">
           <button id="btn-cancel-modal" type="button" class="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 font-medium">Cancel</button>
           <button type="submit" class="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium">Save Order</button>
@@ -306,12 +334,27 @@
     <span id="toast-msg">Saved</span>
   </div>
 
-  <dialog id="team-dialog" class="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 shadow-xl backdrop:bg-slate-900/50">
+  <dialog id="team-dialog" aria-labelledby="team-title" class="work-dialog rounded-xl border border-slate-200 bg-white p-5 shadow-xl backdrop:bg-slate-900/50">
     <div class="mb-3 flex items-center justify-between">
-      <h2 class="text-lg font-bold">Team access</h2>
+      <h2 id="team-title" class="text-lg font-bold">Team access</h2>
       <button id="close-team" type="button" class="rounded border border-slate-300 px-3 py-1 text-sm">Close</button>
     </div>
-    <p class="text-sm text-slate-600">Invite new users in Supabase Authentication first, then assign their role here.</p>
+    <h3 class="font-semibold">Invite someone</h3>
+    <p class="text-sm text-slate-600">Use an @flexknit.com or @accord-knits.com address. Only invited users can join.</p>
+    <form id="invite-form" class="my-3 space-y-3">
+      <label for="invite-email" class="block text-sm font-medium">Email to invite</label>
+      <input id="invite-email" type="email" required maxlength="128" class="w-full rounded border border-slate-300 px-3 py-2" autocomplete="off">
+      <label for="invite-role" class="block text-sm font-medium">Invitation role</label>
+      <select id="invite-role" class="w-full rounded border border-slate-300 px-3 py-2">
+        <option value="viewer">Viewer · view and export</option><option value="editor">Editor · add, edit and import</option>
+      </select>
+      <button id="send-invite" type="submit" disabled class="rounded bg-blue-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Send invitation</button>
+      <p id="invite-message" role="status" class="text-sm text-slate-700"></p>
+    </form>
+    <h3 class="font-semibold">Invitation status</h3>
+    <ul id="invite-list" class="my-3 max-h-48 divide-y overflow-auto text-sm work-wrap"></ul>
+    <h3 class="border-t pt-3 font-semibold">Existing access</h3>
+    <p class="text-sm text-slate-600">Change or revoke roles for existing members.</p>
     <ul id="team-list" class="my-3 max-h-48 divide-y overflow-auto text-sm"></ul>
     <form id="team-form" class="space-y-3 border-t pt-3">
       <label for="member-email" class="block text-sm font-medium">Work email</label>
@@ -326,6 +369,15 @@
       <button id="save-member" class="rounded bg-blue-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Save access</button>
       <p id="team-message" role="status" class="text-sm text-slate-700"></p>
     </form>
+  </dialog>
+
+  <dialog id="history-dialog" aria-labelledby="history-title" class="work-dialog rounded-xl border border-slate-200 bg-white p-5 shadow-xl backdrop:bg-slate-900/50">
+    <div class="mb-3 flex items-center justify-between gap-3">
+      <h2 id="history-title" class="text-lg font-bold work-wrap">Order history</h2>
+      <form method="dialog"><button class="rounded border border-slate-300 px-3 py-1 text-sm">Close</button></form>
+    </div>
+    <p id="history-message" role="status" class="text-sm text-slate-600"></p>
+    <ol id="history-list" class="divide-y text-sm work-wrap"></ol>
   </dialog>
 </div>
 
