@@ -1,0 +1,840 @@
+    (function () {
+      const EXEMPTION_RULES = {
+        'No Delay': { type: 'fixed', options: [0], defaultDays: 0 },
+        'Supplier Production Delay': { type: 'free', defaultDays: 5 },
+        'Vessel Delay': { type: 'select', options: [5, 7, 12], defaultDays: 5 },
+        'Flight Delay': { type: 'select', options: [1, 2, 3], defaultDays: 2 },
+        'Port / Customs Congestion': { type: 'fixed', options: [5], defaultDays: 5 },
+        'Missing / Late Docs': { type: 'fixed', options: [5], defaultDays: 5 },
+        'Payment / L/C Hold': { type: 'free', defaultDays: 5 },
+        'Bad Weather': { type: 'select', options: [2, 3, 4], defaultDays: 3 }
+      };
+      const TRANSIT_DAYS = { CN: 38, MU: 3, IT: 42, UK: 40, IN: 35 };
+      const SUPPLIER_ORIGIN = Object.create(null);
+      const CARRIERS_BY_MODE = {
+        SEA: ['MSC', 'MSK', 'CMA', 'PIL', 'UAFL'],
+        AIR: ['AF', 'MK', 'TK', 'EK', 'ET', 'SS', 'UU', 'KE', '4Z'],
+        COU: ['DHL', 'FedEx', 'UPS', 'TNT']
+      };
+      const cloud = window.FLEXIMP_CLOUD;
+      const byId = id => document.getElementById(id);
+      const isAdmin = () => cloudRole === 'admin';
+      const mayEdit = () => (cloudRole === 'admin' || cloudRole === 'editor') && !saving && cloudRevision !== null;
+      const syncStatus = message => { byId('sync-status').textContent = message; };
+      let activeUser = null, epoch = 0, writeSeq = 0, pullId = 0, pullInProgress = false;
+      let cloudRole = null, cloudRevision = null, saving = false, modalRevision = null;
+      let unsavedOrders = null;
+      let orders = [];
+
+      function controls() {
+        byId('role-label').textContent = cloudRole ? cloudRole[0].toUpperCase() + cloudRole.slice(1) : '';
+        byId('open-team').classList.toggle('hidden', !isAdmin());
+        byId('btn-restore').classList.toggle('hidden', !isAdmin());
+        byId('btn-restore').disabled = !mayEdit();
+        byId('btn-migrate').classList.toggle('hidden', !isAdmin() || cloudRevision !== 0 || orders.length !== 0);
+        byId('btn-migrate').disabled = !mayEdit();
+        byId('save-recovery').classList.toggle('hidden', !unsavedOrders);
+        for (const id of ['btn-add-import', 'btn-import-xlsx']) {
+          byId(id).classList.toggle('hidden', cloudRole === 'viewer');
+          byId(id).disabled = !mayEdit();
+        }
+        for (const el of byId('orders-tbody').querySelectorAll('[data-action]')) {
+          el.disabled = !mayEdit();
+          if (el.dataset.action === 'delete') el.hidden = !isAdmin();
+        }
+        byId('order-form').querySelector('[type=submit]').disabled = !mayEdit();
+        if (!isAdmin() && byId('team-dialog').open) byId('team-dialog').close();
+      }
+
+      function applyState(state) {
+        if (!state || !['admin','editor','viewer'].includes(state.role) ||
+            !Number.isInteger(state.revision) || !Array.isArray(state.orders)) {
+          throw new Error('Invalid workspace response');
+        }
+        const changed = cloudRevision !== state.revision || cloudRole !== state.role;
+        cloudRole = state.role;
+        cloudRevision = state.revision;
+        orders = state.orders;
+        if (changed) renderAll();
+        controls();
+        byId('workspace').classList.remove('hidden');
+        byId('sign-in-screen').classList.add('hidden');
+        syncStatus('Synced · revision ' + cloudRevision + (cloudRole === 'viewer' ? ' · read only' : ''));
+      }
+
+      function lockWorkspace(message) {
+        cloudRole = null;
+        cloudRevision = null;
+        orders = [];
+        unsavedOrders = null;
+        renderAll(); // Remove signed-in data from the page when access ends.
+        controls();
+        closeModal();
+        byId('order-form').reset();
+        byId('team-form').reset();
+        byId('team-list').replaceChildren();
+        byId('filter-search').value = '';
+        byId('workspace').classList.add('hidden');
+        byId('sign-in-screen').classList.remove('hidden');
+        byId('sign-in-form').classList.toggle('hidden', Boolean(activeUser));
+        byId('sign-out-gate').classList.toggle('hidden', !activeUser);
+        byId('session-message').textContent = message;
+      }
+
+      async function pullOrders(force = false) {
+        if (!activeUser || saving || pullInProgress ||
+            (!force && (!byId('order-modal').classList.contains('hidden') || byId('orders-tbody').contains(document.activeElement)))) return;
+        const ticket = epoch;
+        const sequence = writeSeq;
+        const currentPull = ++pullId;
+        pullInProgress = true;
+        try {
+          const {data, error} = await cloud.load();
+          if (ticket !== epoch || sequence !== writeSeq) return;
+          if (error?.code === '42501') {
+            lockWorkspace('This account has no FLEXIMP role. Ask your administrator for access.');
+            return;
+          }
+          if (error) throw error;
+          applyState(data);
+        } catch {
+          if (ticket !== epoch || sequence !== writeSeq) return;
+          if (cloudRevision === null) lockWorkspace('Could not load FLEXIMP. Check your connection, or try signing in again.');
+          else syncStatus('Connection unavailable · showing the last synced orders');
+        } finally {
+          if (ticket === epoch && currentPull === pullId) pullInProgress = false;
+        }
+      }
+
+      async function replaceOrders(nextOrders, expected = cloudRevision) {
+        if (!mayEdit()) return false;
+        if (expected !== cloudRevision) {
+          showToast('This edit is from an older revision. Reopen the order and review before saving.');
+          return false;
+        }
+        const ticket = epoch;
+        writeSeq += 1;
+        saving = true;
+        controls();
+        syncStatus('Saving to cloud…');
+        let reopen = false;
+        try {
+          const {data, error} = await cloud.save(expected, nextOrders);
+          if (ticket !== epoch) return false;
+          if (error) {
+            reopen = error.code === '40001' || error.code === '42501';
+            if (error.code !== '42501') unsavedOrders = structuredClone(nextOrders);
+            showToast(error.code === '40001'
+              ? 'Another user saved first. Your changes were not applied; download the unsaved copy if needed.'
+              : error.code === '42501' ? 'Your account is not allowed to make this change.'
+              : error.code === '22023' ? 'Orders failed validation. Check YPO references, suppliers and workspace limits.'
+              : 'Save not confirmed. Refresh before retrying.');
+            syncStatus('Save not confirmed · refresh before retrying');
+            return false;
+          }
+          applyState(data);
+          return true;
+        } catch {
+          if (ticket === epoch) {
+            unsavedOrders = structuredClone(nextOrders);
+            syncStatus('Save not confirmed · refresh before retrying');
+            showToast('Save not confirmed. Your edit can be downloaded.');
+          }
+          return false;
+        } finally {
+          if (ticket === epoch) {
+            saving = false;
+            if (reopen) {
+              // Invalidate any outstanding pull so a conflict always gets a fresh one.
+              pullInProgress = false;
+              void pullOrders(true);
+            }
+            controls();
+          }
+        }
+      }
+
+      async function loadTeam() {
+        const ticket = epoch;
+        const list = byId('team-list');
+        const message = byId('team-message');
+        try {
+          const {data, error} = await cloud.members();
+          if (ticket !== epoch || !isAdmin()) return;
+          if (error) throw error;
+          list.replaceChildren();
+          for (const member of data) {
+            const row = document.createElement('li');
+            row.className = 'flex flex-wrap items-center justify-between gap-2 py-2';
+            const label = document.createElement('span');
+            label.textContent = member.email + ' · ' + member.role + (member.self ? ' (you)' : '');
+            row.append(label);
+            if (!member.self) {
+              const button = document.createElement('button');
+              button.className = 'font-semibold text-blue-700 underline';
+              button.type = 'button';
+              button.textContent = 'Change';
+              button.addEventListener('click', () => {
+                byId('member-email').value = member.email;
+                byId('member-role').value = member.role;
+                byId('member-role').focus();
+              });
+              row.append(button);
+            }
+            list.append(row);
+          }
+        } catch {
+          if (ticket === epoch) message.textContent = 'Could not load the access list.';
+        }
+      }
+
+      function startCloud() {
+        const message = byId('session-message');
+        byId('send-link').disabled = !cloud;
+        if (!cloud) {
+          message.textContent = 'Cloud setup is not connected. Ask your administrator to finish configuring FLEXIMP.';
+          return;
+        }
+        cloud.onSession(id => {
+          if (id === activeUser && id) return;
+          epoch += 1;
+          activeUser = id;
+          pullInProgress = false;
+          saving = false;
+          lockWorkspace(id ? 'Checking your team access…' : 'Use your invited work email to sign in.');
+          if (id) void pullOrders(true);
+        });
+        byId('sign-in-form').addEventListener('submit', async event => {
+          event.preventDefault();
+          const button = byId('send-link');
+          button.disabled = true;
+          try {
+            await cloud.signIn(byId('login-email').value.trim());
+          } catch {
+            // Keep the response the same for invited and unknown addresses.
+          } finally {
+            button.disabled = false;
+            message.textContent = 'If this email is invited, a sign-in link will arrive. Check spam or contact your administrator if it does not.';
+          }
+        });
+        async function signOut() {
+          activeUser = null;
+          epoch += 1;
+          lockWorkspace('Signing out…');
+          try {
+            const {error} = await cloud.signOut();
+            if (error) throw error;
+          } catch {
+            message.textContent = 'Could not verify sign-out. Close this tab on a shared device.';
+          }
+        }
+        byId('sign-out').addEventListener('click', signOut);
+        byId('sign-out-gate').addEventListener('click', signOut);
+        byId('refresh-orders').addEventListener('click', () => pullOrders(true));
+        byId('save-recovery').addEventListener('click', () => {
+          if (unsavedOrders) downloadBackup(unsavedOrders, 'unsaved-copy');
+        });
+        byId('open-team').addEventListener('click', () => {
+          if (!isAdmin()) return;
+          byId('team-message').textContent = '';
+          byId('team-dialog').showModal();
+          void loadTeam();
+        });
+        byId('close-team').addEventListener('click', () => byId('team-dialog').close());
+        byId('team-form').addEventListener('submit', async event => {
+          event.preventDefault();
+          if (!isAdmin()) return;
+          const email = byId('member-email').value.trim();
+          const selection = byId('member-role').value;
+          if ((selection === 'revoke' || selection === 'admin') &&
+              !window.confirm(selection === 'revoke' ? 'Revoke workspace access for ' + email + '?'
+                 : 'Grant administrative access to ' + email + '?')) return;
+          const ticket = epoch;
+          const button = byId('save-member');
+          button.disabled = true;
+          try {
+            const {error} = await cloud.setMember(email, selection === 'revoke' ? null : selection);
+            if (ticket !== epoch) return;
+            byId('team-message').textContent = error
+              ? (error.code === '22023' ? error.message : 'Access could not be changed.')
+              : 'Access updated.';
+            if (!error) void loadTeam();
+          } catch {
+            if (ticket === epoch) byId('team-message').textContent = 'Access update not confirmed.';
+          } finally {
+            button.disabled = false;
+          }
+        });
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) void pullOrders(true); });
+        window.addEventListener('online', () => pullOrders(true));
+        setInterval(() => { if (!document.hidden) void pullOrders(); }, 15000);
+      }
+      function escapeHTML(value) {
+        return String(value ?? '').replace(/[&<>"']/g, ch => ({
+          '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        })[ch]);
+      }
+
+      function downloadBackup(items = orders, label = "backup") {
+        const date = new Date().toISOString();
+        const data = { format: 'fleximp-orders', version: 1, exportedAt: date, orders: items };
+        const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'FLEXIMP-' + label + '-' + date.slice(0, 10) + '.json';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast('Downloaded ' + items.length + ' order(s), including filtered-out rows');
+      }
+
+      function readBackup(raw) {
+        const data = JSON.parse(raw);
+        if (!data || data.format !== 'fleximp-orders' || data.version !== 1 || !Array.isArray(data.orders)) {
+          throw new Error('Unknown backup format');
+        }
+        const ids = new Set();
+        return data.orders.map(order => {
+          if (!order || typeof order.id !== 'string' || !order.id || ids.has(order.id) ||
+              typeof order.ypo !== 'string' || typeof order.supplier !== 'string') {
+            throw new Error('Invalid order');
+          }
+          ids.add(order.id);
+          const clean = {};
+          const fields = ['id', 'ypo', 'focus', 'supplier', 'origin', 'payment', 'mode', 'etd', 'baseEta', 'eta', 'inHouse', 'exemption', 'carrier', 'buyer', 'status', 'paid'];
+          for (const name of fields) {
+            if (!Object.hasOwn(order, name)) continue;
+            if (typeof order[name] !== 'string') throw new Error('Invalid text field');
+            clean[name] = order[name];
+          }
+          for (const name of ['usd', 'delayDays']) {
+            if (!Object.hasOwn(order, name)) continue;
+            if (!Number.isFinite(order[name])) throw new Error('Invalid number');
+            clean[name] = order[name];
+          }
+          return clean;
+        });
+      }
+
+      function showToast(msg) {
+        const el = document.getElementById('toast');
+        document.getElementById('toast-msg').textContent = msg;
+        el.classList.remove('hidden');
+        setTimeout(() => el.classList.add('hidden'), 2500);
+      }
+
+      function formatDDMMYY(iso) {
+        if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '—';
+        const [y, m, d] = iso.split('-');
+        return `${d}/${m}/${y.slice(2)}`;
+      }
+
+      function addDays(iso, days) {
+        if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+        const d = new Date(iso + 'T00:00:00');
+        d.setDate(d.getDate() + days);
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+      }
+
+      function renderExemptionDaysControl(o) {
+        const ex = o.exemption || 'No Delay';
+        const rule = Object.hasOwn(EXEMPTION_RULES, ex) ? EXEMPTION_RULES[ex] : EXEMPTION_RULES['No Delay'];
+        const days = typeof o.delayDays === 'number' ? o.delayDays : rule.defaultDays;
+        if (ex === 'No Delay') return '';
+        if (rule.type === 'fixed') {
+          return `<span class="text-[10px] font-semibold text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded">+${days}d</span>`;
+        }
+        if (rule.type === 'select') {
+          return `<select data-action="delay-days" data-id="${escapeHTML(o.id)}" class="text-[10px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded px-1 py-0.5 focus:outline-none">
+            ${rule.options.map(d => `<option value="${d}" ${Number(days) === d ? 'selected' : ''}>+${d}d</option>`).join('')}
+          </select>`;
+        }
+        return `<input type="number" min="0" max="90" data-action="delay-days" data-id="${escapeHTML(o.id)}" value="${days}" title="Custom delay days" class="w-[44px] text-[10px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded px-1 py-0.5 focus:outline-none" />`;
+      }
+
+      function getCarrierOptions(mode, current) {
+        const list = Object.hasOwn(CARRIERS_BY_MODE, mode) ? CARRIERS_BY_MODE[mode] : CARRIERS_BY_MODE.SEA;
+        const opts = current && !list.includes(current) ? [current, ...list] : list;
+        return opts.map(c => `<option value="${escapeHTML(c)}" ${c === current ? 'selected' : ''}>${escapeHTML(c)}</option>`).join('');
+      }
+
+      function populateModalCarrier(mode, selectedCarrier) {
+        const el = document.getElementById('f-carrier');
+        const list = Object.hasOwn(CARRIERS_BY_MODE, mode) ? CARRIERS_BY_MODE[mode] : CARRIERS_BY_MODE.SEA;
+        el.innerHTML = getCarrierOptions(mode, selectedCarrier && list.includes(selectedCarrier) ? selectedCarrier : list[0]);
+      }
+
+      function getSuppliersList() {
+        const fromOrders = orders.map(o => o.supplier).filter(Boolean);
+        return [...new Set(fromOrders)].sort();
+      }
+
+      function populateSupplierDropdowns(selectedValue) {
+        const list = getSuppliersList();
+        const filterEl = document.getElementById('filter-supplier');
+        const prevFilter = filterEl.value;
+        filterEl.innerHTML = '<option value="ALL">All Suppliers</option>' + list.map(s => `<option value="${escapeHTML(s)}">${escapeHTML(s)}</option>`).join('');
+        if (prevFilter && (prevFilter === 'ALL' || list.includes(prevFilter))) filterEl.value = prevFilter;
+
+        if (selectedValue === undefined && !byId('order-modal').classList.contains('hidden')) return;
+        const modalEl = document.getElementById('f-supplier');
+        modalEl.innerHTML = list.map(s => `<option value="${escapeHTML(s)}">${escapeHTML(s)}</option>`).join('') + '<option value="__NEW__">+ Add New Supplier...</option>';
+        if (selectedValue && list.includes(selectedValue)) {
+          modalEl.value = selectedValue;
+        } else if (list.length) {
+          modalEl.value = list[0];
+        }
+        const newSupplier = byId('f-supplier-new');
+        const addingSupplier = modalEl.value === '__NEW__';
+        newSupplier.classList.toggle('hidden', !addingSupplier);
+        newSupplier.required = addingSupplier;
+        newSupplier.value = '';
+      }
+
+      function getFiltered() {
+        const q = (document.getElementById('filter-search').value || '').toLowerCase().trim();
+        const sup = document.getElementById('filter-supplier').value;
+        const mode = document.getElementById('filter-mode').value;
+        const pay = document.getElementById('filter-pay').value;
+        return orders.filter(o => {
+          if (sup !== 'ALL' && o.supplier !== sup) return false;
+          if (mode !== 'ALL' && o.mode !== mode) return false;
+          const ex = document.getElementById('filter-exemption').value;
+          if (ex !== 'ALL' && (o.exemption || 'No Delay') !== ex) return false;
+          if (pay !== 'ALL' && o.paid !== pay) return false;
+          if (q) {
+            const hay = `${o.ypo} ${o.focus} ${o.supplier} ${o.payment} ${o.carrier} ${o.buyer || ''}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+      }
+
+      function renderKPIs() {
+        const sea = orders.filter(o => o.mode === 'SEA').length;
+        const air = orders.filter(o => o.mode === 'AIR').length;
+        const courier = orders.filter(o => o.mode === 'COU').length;
+        const active = orders.filter(o => o.status === 'In Transit' || o.status === 'Customs / Port').length;
+        document.getElementById('kpi-total').textContent = orders.length;
+        document.getElementById('kpi-modes').textContent = `${sea} SEA • ${air} AIR • ${courier} COU`;
+        document.getElementById('kpi-active').textContent = active;
+      }
+
+      function renderTable() {
+        const rows = getFiltered();
+        const tbody = document.getElementById('orders-tbody');
+        const empty = document.getElementById('orders-empty');
+
+        if (!rows.length) {
+          tbody.innerHTML = '';
+          empty.classList.remove('hidden');
+          return;
+        }
+        empty.classList.add('hidden');
+
+        tbody.innerHTML = rows.map(o => {
+          const modeStyle = o.mode === 'Sea'
+            ? 'bg-sky-50 text-sky-700'
+            : o.mode === 'Air'
+              ? 'bg-amber-50 text-amber-700'
+              : 'bg-purple-50 text-purple-700';
+          const payColor = o.paid === 'Paid'
+            ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+            : 'bg-rose-50 text-rose-800 border-rose-300';
+
+          return `
+            <tr class="hover:bg-slate-50 transition">
+              <td class="py-2 px-1 text-xs font-semibold text-slate-900 whitespace-nowrap">${escapeHTML(o.ypo)}</td>
+              <td class="py-2 px-1 whitespace-nowrap">
+                <input type="text" data-action="focus" data-id="${escapeHTML(o.id)}" value="${escapeHTML(o.focus)}" placeholder="—" class="w-[82px] font-mono text-[11px] text-slate-700 px-1 py-0.5 rounded border border-transparent hover:border-slate-200 focus:border-blue-400 focus:bg-white bg-transparent focus:outline-none" />
+              </td>
+              <td class="py-2 px-1 text-slate-800 text-[11px] font-medium max-w-[110px] leading-tight">${escapeHTML(o.supplier)}</td>
+              <td class="py-2 px-1 whitespace-nowrap">
+                <div class="text-[11px] font-medium text-slate-800">${escapeHTML(o.buyer || '—')}</div>
+              </td>
+              <td class="py-2 px-1 whitespace-nowrap">
+                <select data-action="payment-mode" data-id="${escapeHTML(o.id)}" title="${o.paid === 'Paid' ? 'OK (Paid)' : 'Unpaid'} — change in Edit" class="text-[11px] font-semibold px-1 py-1 rounded-md border ${payColor} max-w-[108px] focus:outline-none focus:ring-2 focus:ring-blue-500">
+                  <option value="L/C 60 Days" ${o.payment === 'L/C 60 Days' ? 'selected' : ''}>L/C 60 Days</option>
+                  <option value="L/C at Sight" ${o.payment === 'L/C at Sight' ? 'selected' : ''}>L/C at Sight</option>
+                  <option value="TT 30% Adv / 70% BL" ${o.payment === 'TT 30% Adv / 70% BL' ? 'selected' : ''}>TT 30% Adv / 70% BL</option>
+                  <option value="DP at Sight" ${o.payment === 'DP at Sight' ? 'selected' : ''}>DP at Sight</option>
+                  <option value="Net 45 Days" ${o.payment === 'Net 45 Days' ? 'selected' : ''}>Net 45 Days</option>
+                </select>
+              </td>
+              <td class="py-2 px-1 whitespace-nowrap">
+                <select data-action="ship-mode" data-id="${escapeHTML(o.id)}" class="text-[11px] font-semibold px-1 py-1 rounded-md border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+                  <option value="SEA" ${o.mode === 'SEA' ? 'selected' : ''}>SEA</option>
+                  <option value="AIR" ${o.mode === 'AIR' ? 'selected' : ''}>AIR</option>
+                  <option value="COU" ${o.mode === 'COU' ? 'selected' : ''}>COU</option>
+                </select>
+              </td>
+              <td class="py-2 px-1 whitespace-nowrap">
+                <div class="relative inline-flex items-center justify-between gap-1 px-1.5 py-1 rounded border border-slate-200 bg-white text-[11px] text-slate-700 w-[76px] hover:border-blue-400">
+                  <span>${formatDDMMYY(o.etd)}</span>
+                  <i data-lucide="calendar" class="w-3 h-3 text-slate-400 shrink-0"></i>
+                  <input type="date" data-action="etd" data-id="${escapeHTML(o.id)}" value="${escapeHTML(o.etd)}" class="opacity-0 absolute inset-0 w-full h-full cursor-pointer" />
+                </div>
+              </td>
+              <td class="py-2 px-1 whitespace-nowrap">
+                <div title="${(o.exemption && o.exemption !== 'No Delay') ? 'Delayed +' + (o.delayDays || 0) + 'd (' + escapeHTML(o.exemption) + ')' : 'On Schedule'}" class="relative inline-flex items-center justify-between gap-1 px-1.5 py-1 rounded border ${(o.exemption && o.exemption !== 'No Delay') ? 'border-rose-400 bg-rose-50 text-rose-700' : 'border-slate-200 bg-white text-slate-800'} text-[11px] font-semibold w-[76px] hover:border-blue-400">
+                  <span>${formatDDMMYY(o.eta)}</span>
+                  <i data-lucide="calendar" class="w-3 h-3 ${(o.exemption && o.exemption !== 'No Delay') ? 'text-rose-500' : 'text-slate-400'} shrink-0"></i>
+                  <input type="date" data-action="eta" data-id="${escapeHTML(o.id)}" value="${escapeHTML(o.eta)}" class="opacity-0 absolute inset-0 w-full h-full cursor-pointer" />
+                </div>
+              </td>
+              <td class="py-2 px-1 whitespace-nowrap">
+                <div class="relative inline-flex items-center justify-between gap-1 px-1.5 py-1 rounded border border-slate-200 bg-white text-[11px] text-slate-700 w-[76px] hover:border-blue-400">
+                  <span>${formatDDMMYY(o.inHouse)}</span>
+                  <i data-lucide="calendar" class="w-3 h-3 text-slate-400 shrink-0"></i>
+                  <input type="date" data-action="inhouse" data-id="${escapeHTML(o.id)}" value="${escapeHTML(o.inHouse)}" class="opacity-0 absolute inset-0 w-full h-full cursor-pointer" />
+                </div>
+              </td>
+              <td class="py-2 px-1 whitespace-nowrap">
+                <div class="flex items-center gap-1">
+                  <select data-action="exemption" data-id="${escapeHTML(o.id)}" class="text-[11px] font-medium px-1 py-1 rounded-md border border-slate-200 bg-white max-w-[100px] focus:outline-none focus:ring-2 focus:ring-blue-500">
+                    <option value="No Delay" ${(o.exemption || 'No Delay') === 'No Delay' ? 'selected' : ''}>No Delay</option>
+                    <option value="Supplier Production Delay" ${o.exemption === 'Supplier Production Delay' ? 'selected' : ''}>Supplier Production Delay</option>
+                    <option value="Vessel Delay" ${o.exemption === 'Vessel Delay' ? 'selected' : ''}>Vessel Delay</option>
+                    <option value="Flight Delay" ${o.exemption === 'Flight Delay' ? 'selected' : ''}>Flight Delay</option>
+                    <option value="Port / Customs Congestion" ${o.exemption === 'Port / Customs Congestion' ? 'selected' : ''}>Port / Customs Congestion</option>
+                    <option value="Missing / Late Docs" ${o.exemption === 'Missing / Late Docs' ? 'selected' : ''}>Missing / Late Docs</option>
+                    <option value="Payment / L/C Hold" ${o.exemption === 'Payment / L/C Hold' ? 'selected' : ''}>Payment / L/C Hold</option>
+                    <option value="Bad Weather" ${o.exemption === 'Bad Weather' ? 'selected' : ''}>Bad Weather</option>
+                  </select>
+                  ${renderExemptionDaysControl(o)}
+                </div>
+              </td>
+              <td class="py-2 px-1 whitespace-nowrap">
+                <select data-action="carrier" data-id="${escapeHTML(o.id)}" class="text-[11px] font-medium px-1 py-1 rounded-md border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+                  ${getCarrierOptions(o.mode, o.carrier)}
+                </select>
+              </td>
+
+              <td class="py-2 px-1 whitespace-nowrap">
+                <select data-action="status" data-id="${escapeHTML(o.id)}" class="text-[11px] font-medium px-1 py-1 rounded-md border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+                  <option value="In Production" ${o.status === 'In Production' ? 'selected' : ''}>In Production</option>
+                  <option value="In Transit" ${o.status === 'In Transit' ? 'selected' : ''}>In Transit</option>
+                  <option value="Customs / Port" ${o.status === 'Customs / Port' ? 'selected' : ''}>Customs / Port</option>
+                  <option value="Delivered" ${o.status === 'Delivered' ? 'selected' : ''}>Delivered</option>
+                </select>
+              </td>
+              <td class="py-2 px-1 text-right whitespace-nowrap">
+                <button type="button" data-action="edit" data-id="${escapeHTML(o.id)}" class="text-[11px] text-blue-600 hover:text-blue-800 font-medium mr-1.5">Edit</button>
+                <button type="button" data-action="delete" data-id="${escapeHTML(o.id)}" class="text-[11px] text-rose-600 hover:text-rose-800 font-medium">Del</button>
+              </td>
+            </tr>
+          `;
+        }).join('');
+        controls();
+      }
+
+      function renderAll() {
+        populateSupplierDropdowns();
+        renderKPIs();
+        renderTable();
+        if (typeof lucide !== 'undefined') lucide.createIcons();
+        controls();
+      }
+
+      function openModal(item) {
+        if (!mayEdit()) return;
+        modalRevision = cloudRevision;
+        document.getElementById('modal-title').textContent = item ? `Edit ${item.ypo}` : 'Add Yarn Order';
+        document.getElementById('f-id').value = item ? item.id : '';
+        document.getElementById('f-ypo').value = item ? item.ypo : '';
+        document.getElementById('f-focus').value = item ? item.focus : '';
+        populateSupplierDropdowns(item ? item.supplier : null);
+        document.getElementById('f-origin').value = item ? (item.origin || SUPPLIER_ORIGIN[item.supplier] || 'CN') : (SUPPLIER_ORIGIN[document.getElementById('f-supplier').value] || 'CN');
+        document.getElementById('f-payment').value = item ? item.payment : 'L/C 60 Days';
+        document.getElementById('f-mode').value = item ? item.mode : 'SEA';
+        populateModalCarrier(item ? item.mode : 'SEA', item ? item.carrier : 'MSC');
+        document.getElementById('f-etd').value = item ? item.etd : new Date().toISOString().slice(0, 10);
+        document.getElementById('f-eta').value = item ? item.eta : new Date().toISOString().slice(0, 10);
+        document.getElementById('f-inhouse').value = item ? (item.inHouse || '') : '';
+        document.getElementById('f-exemption').value = item ? (item.exemption || 'No Delay') : 'No Delay';
+        document.getElementById('f-status').value = item ? item.status : 'In Transit';
+        document.getElementById('f-buyer').value = item ? (item.buyer || '') : '';
+        document.getElementById('f-usd').value = item ? item.usd : '';
+        document.getElementById('f-paid').value = item ? item.paid : 'Pending';
+        document.getElementById('order-modal').classList.remove('hidden');
+      }
+
+      function closeModal() {
+        document.getElementById('order-modal').classList.add('hidden');
+      }
+
+      function exportXLSX() {
+        const rows = getFiltered().map(o => ({
+          'YPO Ref': o.ypo,
+          'FOCUS Ref': o.focus,
+          'Supplier': o.supplier,
+          'Origin': o.origin || SUPPLIER_ORIGIN[o.supplier] || 'CN',
+          'Mode of Payment': o.payment,
+          'Mode': o.mode,
+          'ETD': o.etd || '',
+          'ETA': o.eta || '',
+          'In House': o.inHouse || '',
+          'Exemptions': o.exemption || 'No Delay',
+          'Liner / Airline / Courier': o.carrier,
+          'Buyer Name': o.buyer || '',
+          'Invoice Value (USD)': Number(o.usd || 0),
+          'Payment Status': o.paid,
+          'Shipment Status': o.status
+        }));
+        if (typeof XLSX !== 'undefined') {
+          const wb = XLSX.utils.book_new();
+          XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Yarn_Imports');
+          XLSX.writeFile(wb, 'Flexknit_Yarn_Imports.xlsx');
+          showToast('Exported Flexknit_Yarn_Imports.xlsx');
+        } else {
+          const headers = Object.keys(rows[0] || {});
+          const csv = [headers.join(','), ...rows.map(r => headers.map(h => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(','))].join('\n');
+          const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'Flexknit_Yarn_Imports.csv';
+          a.click();
+          URL.revokeObjectURL(url);
+          showToast('Exported Flexknit_Yarn_Imports.csv');
+        }
+      }
+
+      function importDate(cell, date1904) {
+        if (cell === '' || cell == null) return '';
+        let value;
+        if (typeof cell === 'number') {
+          const decoded = XLSX.SSF.parse_date_code(cell, {date1904});
+          if (decoded) value = String(decoded.y).padStart(4,'0') + '-' + String(decoded.m).padStart(2,'0') + '-' + String(decoded.d).padStart(2,'0');
+        } else {
+          const text = String(cell).trim();
+          if (/^\d{4}-\d{2}-\d{2}$/.test(text)) value = text;
+          else {
+            const legacy = text.match(/^(\d{2})\/(\d{2})\/(\d{2}|\d{4})$/);
+            if (legacy) value = (legacy[3].length === 2 ? '20' : '') + legacy[3] + '-' + legacy[2] + '-' + legacy[1];
+          }
+        }
+        const date = value && new Date(value + 'T00:00:00Z');
+        if (!date || !Number.isFinite(date.valueOf()) || date.toISOString().slice(0,10) !== value) throw new Error('Invalid date');
+        return value;
+      }
+
+      document.getElementById('btn-add-import').addEventListener('click', () => openModal(null));
+      document.getElementById('btn-close-modal').addEventListener('click', closeModal);
+      document.getElementById('btn-cancel-modal').addEventListener('click', closeModal);
+      document.getElementById('btn-export-xlsx').addEventListener('click', exportXLSX);
+
+      document.getElementById('btn-fullscreen').addEventListener('click', () => {
+        try {
+          if (!document.fullscreenElement) document.documentElement.requestFullscreen();
+          else document.exitFullscreen();
+        } catch (e) {}
+      });
+
+      document.getElementById('btn-import-xlsx').addEventListener('click', () => {
+        if (!mayEdit()) return;
+        document.getElementById('input-import-file').click();
+      });
+
+      document.getElementById('input-import-file').addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file || typeof XLSX === 'undefined' || !mayEdit()) return;
+        const expected = cloudRevision;
+        const ticket = epoch;
+        const reader = new FileReader();
+        reader.onload = async (evt) => {
+          if (ticket !== epoch || !mayEdit()) return;
+          try {
+            const wb = XLSX.read(evt.target.result, {type: 'array', raw: true});
+            const date1904 = Boolean(wb.Workbook?.WBProps?.date1904);
+            const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
+            if (!rows.length) { showToast('No rows found'); return; }
+            const imported = rows.map((r, i) => ({
+              id: crypto.randomUUID(),
+              ypo: String(r['YPO Ref'] || r['YPO'] || r['PO'] || '').trim(),
+              focus: String(r['FOCUS Ref'] || r['FOCUS'] || '').trim(),
+              supplier: String(r['Supplier'] || '').trim(),
+              origin: String(r['Origin'] || 'CN').trim().toUpperCase(),
+              payment: String(r['Mode of Payment'] || r['Payment'] || 'L/C 60 Days').trim(),
+              mode: String(r['Mode'] || 'SEA').trim().slice(0, 3).toUpperCase(),
+              etd: importDate(r['ETD'], date1904),
+              eta: importDate(r['ETA'], date1904),
+              inHouse: importDate(r['In House'] || r['InHouse'], date1904),
+              exemption: String(r['Exemptions'] || r['Exemption'] || 'No Delay').trim(),
+              carrier: String(r['Liner / Airline / Courier'] || r['Carrier'] || '').trim(),
+              buyer: String(r['Buyer Name'] || r['Buyer'] || '').trim(),
+              usd: Number(r['Invoice Value (USD)'] || r['USD'] || 0) || 0,
+              paid: String(r['Payment Status'] || '').toLowerCase() === 'paid' ? 'Paid' : 'Pending',
+              status: String(r['Shipment Status'] || 'In Transit').trim()
+            }));
+            if (await replaceOrders([...imported, ...orders], expected)) {
+              showToast(`Imported ${imported.length} order(s)`);
+            }
+          } catch (err) {
+            showToast('Import not saved. Check the spreadsheet fields and dates.');
+          }
+          e.target.value = '';
+        };
+        reader.readAsArrayBuffer(file);
+      });
+
+      const dataTools = document.getElementById('data-tools');
+      const backupInput = document.getElementById('input-backup-file');
+
+      document.getElementById('btn-backup').addEventListener('click', () => {
+        dataTools.open = false;
+        downloadBackup();
+      });
+
+      document.getElementById('btn-restore').addEventListener('click', () => {
+        dataTools.open = false;
+        backupInput.click();
+      });
+
+      byId('btn-migrate').addEventListener('click', async () => {
+        dataTools.open = false;
+        if (!isAdmin() || !mayEdit() || cloudRevision !== 0 || orders.length) return;
+        let previous;
+        try {
+          const raw = localStorage.getItem('flexknit_simple_orders_v9');
+          const oldOrders = raw ? JSON.parse(raw) : [];
+          previous = readBackup(JSON.stringify({format:'fleximp-orders',version:1,orders:oldOrders}));
+        } catch {
+          showToast('The old browser data could not be read. Nothing was uploaded.');
+          return;
+        }
+        if (!previous.length) {
+          showToast('No saved orders found in this browser. Nothing was uploaded.');
+          return;
+        }
+        if (!window.confirm('Upload ' + previous.length + ' old order(s), which may include sample data, to the shared workspace? This does not erase the browser copy.')) return;
+        if (await replaceOrders(previous, 0)) showToast('Previous browser orders imported');
+      });
+
+      backupInput.addEventListener('change', async () => {
+        const file = backupInput.files?.[0];
+        backupInput.value = '';
+        if (!file || !mayEdit() || !isAdmin()) return;
+        const expected = cloudRevision;
+        const ticket = epoch;
+        let restored;
+        try {
+          restored = readBackup(await file.text());
+        } catch {
+          showToast('This is not a valid FLEXIMP backup. No orders were changed.');
+          return;
+        }
+        if (ticket !== epoch || !mayEdit() || !isAdmin()) return;
+        if (!window.confirm('Replace all ' + orders.length + ' current order(s) with ' + restored.length + ' order(s) from this backup? Download a backup first if you want to keep your current orders.')) return;
+        if (await replaceOrders(restored, expected)) showToast('Restored ' + restored.length + ' order(s)');
+      });
+
+      ['filter-search', 'filter-supplier', 'filter-mode', 'filter-exemption', 'filter-pay'].forEach(id => {
+        document.getElementById(id).addEventListener('input', renderTable);
+        document.getElementById(id).addEventListener('change', renderTable);
+      });
+
+      byId('orders-tbody').addEventListener('click', async event => {
+        const button = event.target.closest('button[data-action]');
+        if (!button || !mayEdit()) return;
+        const order = orders.find(x => x.id === button.dataset.id);
+        if (!order) return;
+        if (button.dataset.action === 'edit') openModal(order);
+        if (button.dataset.action === 'delete' && isAdmin() &&
+            window.confirm('Delete order ' + order.ypo + ' for the entire team?')) {
+          if (await replaceOrders(orders.filter(x => x.id !== order.id))) showToast('Order removed');
+        }
+      });
+
+      document.getElementById('f-mode').addEventListener('change', (e) => {
+        populateModalCarrier(e.target.value, null);
+      });
+
+      document.getElementById('f-supplier').addEventListener('change', (e) => {
+        const newInp = document.getElementById('f-supplier-new');
+        if (e.target.value === '__NEW__') {
+          newInp.classList.remove('hidden');
+          newInp.required = true;
+          newInp.focus();
+        } else {
+          newInp.classList.add('hidden');
+          newInp.required = false;
+          if (SUPPLIER_ORIGIN[e.target.value]) {
+            document.getElementById('f-origin').value = SUPPLIER_ORIGIN[e.target.value];
+          }
+        }
+      });
+
+      byId('orders-tbody').addEventListener('change', async event => {
+        const input = event.target.closest('select[data-action], input[data-action]');
+        if (!input || !mayEdit()) return;
+        const original = orders.find(x => x.id === input.dataset.id);
+        if (!original) return;
+        const order = {...original};
+        const value = input.value;
+        const action = input.dataset.action;
+        const simple = {focus: 'focus', etd: 'etd', inhouse: 'inHouse', status: 'status',
+          'payment-mode': 'payment', carrier: 'carrier'};
+        if (Object.hasOwn(simple, action)) order[simple[action]] = value.trim();
+        else if (action === 'eta') {
+          order.eta = value;
+          order.baseEta = addDays(value, -(Number(order.delayDays) || 0));
+        } else if (action === 'exemption' || action === 'delay-days') {
+          const previousDelay = Number(order.delayDays) || 0;
+          if (!order.baseEta) order.baseEta = addDays(order.eta, -previousDelay);
+          if (action === 'exemption') {
+            order.exemption = value;
+            order.delayDays = Object.hasOwn(EXEMPTION_RULES, value) ? EXEMPTION_RULES[value].defaultDays : 0;
+          } else order.delayDays = Math.max(0, Math.min(90, Math.trunc(Number(value) || 0)));
+          order.eta = addDays(order.baseEta, order.delayDays);
+        } else if (action === 'ship-mode') {
+          if (!Object.hasOwn(CARRIERS_BY_MODE,value)) return;
+          order.mode = value;
+          if (!CARRIERS_BY_MODE[value].includes(order.carrier)) order.carrier = CARRIERS_BY_MODE[value][0];
+        } else return;
+        if (await replaceOrders(orders.map(x=>x.id === order.id ? order : x))) showToast('Order synced');
+        else if (cloudRole) { renderTable(); controls(); }
+      });
+
+      document.getElementById('order-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!mayEdit()) return;
+        const id = document.getElementById('f-id').value;
+        const previous = orders.find(x => x.id === id);
+        const rec = {
+          id: id || crypto.randomUUID(),
+          ypo: document.getElementById('f-ypo').value.trim(),
+          focus: document.getElementById('f-focus').value.trim(),
+          supplier: document.getElementById('f-supplier').value === '__NEW__' ? document.getElementById('f-supplier-new').value.trim() : document.getElementById('f-supplier').value.trim(),
+          origin: document.getElementById('f-origin').value,
+          payment: document.getElementById('f-payment').value,
+          mode: document.getElementById('f-mode').value,
+          etd: document.getElementById('f-etd').value,
+          delayDays: (EXEMPTION_RULES[document.getElementById('f-exemption').value] || EXEMPTION_RULES['No Delay']).defaultDays,
+          baseEta: document.getElementById('f-eta').value,
+          eta: (!id && document.getElementById('f-exemption').value !== 'No Delay') ? addDays(document.getElementById('f-eta').value, (EXEMPTION_RULES[document.getElementById('f-exemption').value] || EXEMPTION_RULES['No Delay']).defaultDays) : document.getElementById('f-eta').value,
+          inHouse: document.getElementById('f-inhouse').value,
+          exemption: document.getElementById('f-exemption').value,
+          carrier: document.getElementById('f-carrier').value.trim(),
+          buyer: document.getElementById('f-buyer').value.trim(),
+          usd: Number(document.getElementById('f-usd').value) || 0,
+          status: document.getElementById('f-status').value,
+          paid: document.getElementById('f-paid').value
+        };
+        if (previous && previous.eta === rec.eta && previous.exemption === rec.exemption) {
+          rec.delayDays = previous.delayDays || 0;
+          rec.baseEta = previous.baseEta || addDays(rec.eta, -rec.delayDays);
+        } else if (previous) rec.baseEta = addDays(rec.eta, -rec.delayDays);
+        const nextOrders = id ? orders.map(x => x.id === id ? rec : x) : [rec, ...orders];
+        if (!await replaceOrders(nextOrders, modalRevision)) return;
+        closeModal();
+        showToast(id ? `Updated ${rec.ypo}` : `Added ${rec.ypo}`);
+      });
+
+      renderAll();
+      startCloud();
+    })();
