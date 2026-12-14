@@ -17,6 +17,13 @@
         COU: ['DHL', 'FedEx', 'UPS', 'TNT']
       };
       const cloud = window.FLEXIMP_CLOUD;
+      // The live team UI must remain compatible with the original database until the
+      // separately approved SQL / Edge Function rollout succeeds.
+      const teamAdditions = window.FLEXIMP_CONFIG?.teamAdditions === true;
+      if (teamAdditions) {
+        for (const el of document.querySelectorAll('[data-team-addition]')) el.hidden = false;
+        document.querySelector('[data-team-legacy]').classList.add('hidden');
+      }
       const byId = id => document.getElementById(id);
       const isAdmin = () => cloudRole === 'admin';
       const mayEdit = () => (cloudRole === 'admin' || cloudRole === 'editor') && !saving && cloudRevision !== null;
@@ -40,7 +47,7 @@
         return {
           late: !delivered && dates.some(date => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && date < today),
           unpaid: order.paid === 'Pending',
-          missing: !delivered && (!String(order.followUpOwner ?? '').trim() || !String(order.nextAction ?? '').trim())
+          missing: teamAdditions && !delivered && (!String(order.followUpOwner ?? '').trim() || !String(order.nextAction ?? '').trim())
         };
       }
       const attentionLabels = {late: 'Overdue', unpaid: 'Unpaid', missing: 'Follow-up missing'};
@@ -239,7 +246,7 @@
         return ['string','number','boolean'].includes(typeof value) ? String(value) : 'Not set';
       };
       async function openHistory(order) {
-        if (!cloudRole) return;
+        if (!teamAdditions || !cloudRole) return;
         const ticket = epoch, request = ++historyRequest;
         const dialog = byId('history-dialog'), message = byId('history-message'), list = byId('history-list');
         byId('history-title').textContent = 'Order history · ' + order.ypo;
@@ -324,7 +331,7 @@
       }
       async function sendInvitation(event) {
         event.preventDefault();
-        if (!isAdmin() || !inviteReady || inviting) return;
+        if (!teamAdditions || !isAdmin() || !inviteReady || inviting) return;
         const email = byId('invite-email').value.trim().toLowerCase(), role = byId('invite-role').value;
         const msg = byId('invite-message');
         if (!/^[^\s@]+@(?:flexknit\.com|accord-knits\.com)$/.test(email)) {
@@ -420,7 +427,7 @@
           byId('team-message').textContent = '';
           byId('team-dialog').showModal();
           void loadTeam();
-          void loadInvitations();
+          if (teamAdditions) void loadInvitations();
         });
         byId('close-team').addEventListener('click', () => byId('team-dialog').close());
         byId('team-dialog').addEventListener('close', clearInvitations);
@@ -719,7 +726,7 @@
                 ${o.nextAction ? '<div>' + escapeHTML(o.nextAction) + '</div>' : ''}
               </td>
               <td class="py-2 px-1 text-right whitespace-nowrap">
-                <button type="button" data-action="history" data-id="${escapeHTML(o.id)}" class="mr-1.5 text-[11px] font-medium text-blue-700">History</button>
+                ${teamAdditions ? `<button type="button" data-action="history" data-id="${escapeHTML(o.id)}" class="mr-1.5 text-[11px] font-medium text-blue-700">History</button>` : ''}
                 <button type="button" data-action="edit" data-id="${escapeHTML(o.id)}" class="text-[11px] text-blue-600 hover:text-blue-800 font-medium mr-1.5">Edit</button>
                 <button type="button" data-action="delete" data-id="${escapeHTML(o.id)}" class="text-[11px] text-rose-600 hover:text-rose-800 font-medium">Del</button>
               </td>
@@ -783,8 +790,7 @@
           'Invoice Value (USD)': Number(o.usd || 0),
           'Payment Status': o.paid,
           'Shipment Status': o.status,
-          'Follow-up Owner': o.followUpOwner || '',
-          'Next Action': o.nextAction || ''
+          ...(teamAdditions ? {'Follow-up Owner': o.followUpOwner || '', 'Next Action': o.nextAction || ''} : {})
         }));
         if (typeof XLSX !== 'undefined') {
           const wb = XLSX.utils.book_new();
@@ -871,8 +877,8 @@
               usd: Number(r['Invoice Value (USD)'] || r['USD'] || 0) || 0,
               paid: String(r['Payment Status'] || '').toLowerCase() === 'paid' ? 'Paid' : 'Pending',
               status: String(r['Shipment Status'] || 'In Transit').trim(),
-              followUpOwner: String(r['Follow-up Owner'] || '').trim().slice(0,254),
-              nextAction: String(r['Next Action'] || '').trim().slice(0,300)
+              ...(teamAdditions ? {followUpOwner: String(r['Follow-up Owner'] || '').trim().slice(0,254),
+                nextAction: String(r['Next Action'] || '').trim().slice(0,300)} : {})
             }));
             if (await replaceOrders([...imported, ...orders], expected)) {
               showToast(`Imported ${imported.length} order(s)`);
@@ -1029,8 +1035,8 @@
           usd: Number(document.getElementById('f-usd').value) || 0,
           status: document.getElementById('f-status').value,
           paid: document.getElementById('f-paid').value,
-          followUpOwner: byId('f-follow-up-owner').value.trim(),
-          nextAction: byId('f-next-action').value.trim()
+          ...(teamAdditions ? {followUpOwner: byId('f-follow-up-owner').value.trim(),
+            nextAction: byId('f-next-action').value.trim()} : {})
         };
         if (previous && previous.eta === rec.eta && previous.exemption === rec.exemption) {
           rec.delayDays = previous.delayDays || 0;

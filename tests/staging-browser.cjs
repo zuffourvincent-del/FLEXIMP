@@ -27,7 +27,7 @@ const err = code => ({data:null, error:{code}});
     assert.match(await unconfigured.locator('#session-message').innerText(),/not connected/);
     assert.equal(await unconfigured.locator('#workspace').isVisible(),false);
     await unconfigured.close();
-    const connect=async email=>{
+    const connect=async (email, upgrades=true)=>{
       const page=await mobile();
       await page.exposeFunction('fixtureRPC', (op, payload)=> {
         const role = roles.get(email);
@@ -55,6 +55,7 @@ const err = code => ({data:null, error:{code}});
         }
         return err('42501');
       });
+      await page.route('**/config.js',route=>route.fulfill({contentType:'application/javascript',body:'window.FLEXIMP_CONFIG={teamAdditions:'+upgrades+'};'}));
       await page.route('**/cloud.js',route=>route.fulfill({contentType:'application/javascript',body:`
         let callback;
         window.FLEXIMP_CLOUD = {
@@ -77,6 +78,22 @@ const err = code => ({data:null, error:{code}});
     const guest = await connect('unassigned@example.test');
     await guest.getByText('This account has no FLEXIMP role.').waitFor();
     assert.equal(await guest.locator('#workspace').isVisible(),false);
+    const compatibility = await connect('admin@example.test', false);
+    await compatibility.locator('#workspace').waitFor();
+    await compatibility.locator('#btn-add-import').click();
+    assert.equal(await compatibility.locator('#f-follow-up-owner').isVisible(),false);
+    await compatibility.locator('#f-ypo').fill('BASELINE-OK');
+    await compatibility.locator('#f-supplier-new').fill('Synthetic supply company');
+    await compatibility.locator('#f-buyer').fill('Synthetic buyer');
+    await compatibility.locator('#f-usd').fill('12');
+    await compatibility.locator('#order-form [type=submit]').click();
+    await compatibility.getByText('Synced · revision 1').waitFor();
+    assert.equal(Object.hasOwn(orders[0],'nextAction'),false);
+    assert.equal(await compatibility.locator('[data-action="history"]').count(),0);
+    await compatibility.locator('#open-team').click();
+    assert.equal(await compatibility.locator('#invite-form').isVisible(),false);
+    await compatibility.close();
+    revision=0; orders=[];
     const admin = await connect('admin@example.test');
     await admin.locator('#workspace').waitFor();
     const editor = await connect('editor@example.test');

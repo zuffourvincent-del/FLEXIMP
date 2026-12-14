@@ -12,7 +12,7 @@ The original tracker at the repository root is separate and unchanged. The team 
 
 1. Apply the three files in `supabase/migrations/` in filename order, after the original schema (an untouched copy is in `tests/fixtures/base.sql`). These updates do not copy, replace, or backfill orders.
 2. Deploy the invitation Edge Function as described in the [invitation guide](README-invitations.md). Keep email delivery disabled until an approved sending service has been tested. SQL and Edge updates can be rolled out before the browser UI.
-3. Publish the team files through GitHub Pages. Verify the login page, the role on a real sign-in, and attempts to read without a role. Test edits and conflicts using a disposable workspace.
+3. Set `teamAdditions: true` in `team/config.js` only after the database and Edge Function are verified, then publish through GitHub Pages. Verify the login page, the role on a real sign-in, and attempts to read without a role. Test edits and conflicts using a disposable workspace.
 
 ## Regression tests
 

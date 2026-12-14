@@ -16,6 +16,7 @@
       background-color: rgba(15, 23, 42, 0.55);
       backdrop-filter: blur(2px);
     }
+    [data-team-addition][hidden] { display: none !important; }
     .work-pill { display: inline-block; margin: 0 .2rem .15rem 0; border-radius: .375rem; background: #fef3c7; color: #78350f; padding: .125rem .3rem; font-size: .7rem; line-height: 1.2; }
     .work-dialog { width: min(94vw, 36rem); max-height: 86vh; overflow: auto; margin: auto; }
     #order-modal > div { max-height: calc(100dvh - 2rem); overflow-y: auto; }
@@ -138,12 +139,12 @@
 
     <section aria-labelledby="attention-heading" class="rounded-xl border border-slate-200 bg-white p-3">
       <h2 id="attention-heading" class="font-semibold">Needs attention <span id="attention-count" class="text-blue-700"></span></h2>
-      <p class="my-2 text-sm text-slate-600">Overdue shipment dates, unpaid orders, and open orders missing an owner or next action.</p>
+      <p class="my-2 text-sm text-slate-600">Overdue shipment dates and unpaid orders<span data-team-addition hidden>, plus open orders missing an owner or next action</span>.</p>
       <label for="filter-attention" class="text-sm font-medium">Show</label>
       <select id="filter-attention" class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm">
         <option value="all">All orders</option><option value="any">Needs attention</option>
         <option value="late">Overdue shipments</option><option value="unpaid">Unpaid orders</option>
-        <option value="missing">Missing follow-up</option>
+        <option value="missing" data-team-addition hidden>Missing follow-up</option>
       </select>
     </section>
 
@@ -309,7 +310,7 @@
           </div>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-slate-100 pt-2">
+        <div data-team-addition hidden class="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-slate-100 pt-2">
           <div>
             <label for="f-follow-up-owner" class="block text-xs font-medium text-slate-700 mb-1">Follow-up owner</label>
             <input id="f-follow-up-owner" maxlength="254" type="text" placeholder="Team member or work email" class="w-full rounded-lg border border-slate-300 px-3 py-2">
@@ -339,6 +340,8 @@
       <h2 id="team-title" class="text-lg font-bold">Team access</h2>
       <button id="close-team" type="button" class="rounded border border-slate-300 px-3 py-1 text-sm">Close</button>
     </div>
+    <p data-team-legacy class="text-sm text-slate-600">Invite new users in Supabase Authentication first, then assign their role here.</p>
+    <section data-team-addition hidden>
     <h3 class="font-semibold">Invite someone</h3>
     <p class="text-sm text-slate-600">Use an @flexknit.com or @accord-knits.com address. Only invited users can join.</p>
     <form id="invite-form" class="my-3 space-y-3">
@@ -353,6 +356,7 @@
     </form>
     <h3 class="font-semibold">Invitation status</h3>
     <ul id="invite-list" class="my-3 max-h-48 divide-y overflow-auto text-sm work-wrap"></ul>
+    </section>
     <h3 class="border-t pt-3 font-semibold">Existing access</h3>
     <p class="text-sm text-slate-600">Change or revoke roles for existing members.</p>
     <ul id="team-list" class="my-3 max-h-48 divide-y overflow-auto text-sm"></ul>
