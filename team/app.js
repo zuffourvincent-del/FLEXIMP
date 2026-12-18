@@ -67,6 +67,7 @@
       function controls() {
         byId('role-label').textContent = cloudRole ? cloudRole[0].toUpperCase() + cloudRole.slice(1) : '';
         byId('open-team').classList.toggle('hidden', !isAdmin());
+        byId('open-notifications').classList.toggle('hidden', !isAdmin());
         if (!isAdmin() && byId('activity-dialog').open) {
           byId('activity-dialog').close();
           clearActivity();
@@ -98,6 +99,7 @@
           throw new Error('Invalid workspace response');
         }
         const today = workDate();
+        const wasAdmin = isAdmin();
         const suppliedNames = Array.isArray(state.supplier_names) ? state.supplier_names : supplierDirectory;
         const nextNames = suppliedNames.filter(x => typeof x === 'string' && x.trim() && x.length <= 256);
         const suppliersChanged = nextNames.length !== supplierDirectory.length ||
@@ -113,6 +115,12 @@
         byId('workspace').classList.remove('hidden');
         byId('sign-in-screen').classList.add('hidden');
         syncStatus('Synced · revision ' + cloudRevision + (cloudRole === 'viewer' ? ' · read only' : ''));
+        if (isAdmin()) {
+          if (notificationLinkPending && !document.querySelector('dialog[open]')) {
+            notificationLinkPending = false;
+            byId('open-notifications').click();
+          } else void loadNotifications();
+        } else if (wasAdmin) clearNotifications();
       }
 
       function lockWorkspace(message) {
@@ -140,6 +148,7 @@
         if (byId('password-dialog').open) byId('password-dialog').close();
         byId('password-form').reset();
         clearActivity();
+        clearNotifications();
         byId('sign-out-gate').classList.toggle('hidden', !activeUser);
         byId('session-message').textContent = message;
       }
@@ -408,6 +417,14 @@
         }
       }
 
+      function auditUserEmail() {
+        const value = byId('activity-email').value.trim();
+        if (value.includes('@')) return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) ? value : null;
+        return emailForUsername(value);
+      }
+      function auditTime(date) {
+        return new Date(date).toLocaleString('en-GB', {timeZone:'Indian/Antananarivo',dateStyle:'medium',timeStyle:'short'});
+      }
       let activityRequest = 0, activityCursor = null, activityFilters = null;
       function clearActivity() {
         activityRequest += 1;
@@ -427,13 +444,18 @@
         const current = () => request === activityRequest && ticket === epoch && isAdmin() && dialog.open;
         if (!append) {
           activityFilters = {
-            p_email: byId('activity-email').value.trim() || null,
+            p_email: auditUserEmail(),
             p_action: byId('activity-action').value || null,
             p_from: byId('activity-from').value || null,
             p_to: byId('activity-to').value || null
           };
           activityCursor = null;
           list.replaceChildren();
+          if (byId('activity-email').value.trim() && !activityFilters.p_email) {
+            more.classList.add('hidden');
+            message.textContent = 'Enter a valid username or work email.';
+            return;
+          }
         }
         more.classList.add('hidden');
         if (activityFilters.p_from && activityFilters.p_to && activityFilters.p_from > activityFilters.p_to) {
@@ -453,8 +475,18 @@
             title.className = 'font-semibold';
             title.textContent = (eventLabels[event.event_type] || 'Changed') + ' · ' + (event.ypo || 'Order ID ' + event.order_id);
             const meta = document.createElement('p');
-            meta.textContent = (event.actor_email || 'Unknown user') + ' · ' +
-              new Date(event.occurred_at).toLocaleString('en-GB', {timeZone:'Indian/Antananarivo', dateStyle:'medium', timeStyle:'short'});
+            if (event.actor_email) {
+              const actor = document.createElement('button');
+              actor.type = 'button';
+              actor.className = 'font-semibold text-blue-800 underline';
+              actor.textContent = event.actor_email;
+              actor.addEventListener('click', () => {
+                byId('activity-email').value = event.actor_email;
+                byId('activity-email').focus();
+                void loadActivity();
+              });
+              meta.append(actor, ' · ' + auditTime(event.occurred_at));
+            } else meta.textContent = 'Unknown user · ' + auditTime(event.occurred_at);
             li.append(title,meta);
             if (event.event_type === 'updated') {
               for (const [key, change] of Object.entries(event.changes || {})) {
@@ -473,6 +505,110 @@
           if (current()) {
             message.textContent = 'Activity could not be loaded. Try again.';
             more.classList.toggle('hidden', !activityCursor);
+          }
+        }
+      }
+
+      // Notifications reuse the existing Admin-only, server-written audit history.
+      // Only a read marker is kept on this browser; order details stay in memory.
+      const notificationFields = {etd:'ETD', eta:'ETA', baseEta:'Original ETA'};
+      let notificationLinkPending = new URLSearchParams(location.search).get('view') === 'notifications';
+      let notificationRequest = 0, notificationLoading = false, notificationRevision = null;
+      let notificationEvents = [], notificationSeen = 0, notificationLimited = false;
+      let notificationError = false;
+      const notificationKey = () => 'ydt-notifications-seen-v1:' + activeUser;
+      const notificationDate = value => String(value ?? '').trim();
+      function notificationChanges(row) {
+        return Object.keys(notificationFields).filter(key => {
+          const value = row.changes?.[key];
+          return value && notificationDate(value.old) !== notificationDate(value.new);
+        }).map(key => ({key, ...row.changes[key]}));
+      }
+      function clearNotifications() {
+        notificationRequest += 1;
+        notificationLoading = false;
+        notificationRevision = null;
+        notificationEvents = [];
+        notificationSeen = 0;
+        notificationError = false;
+        notificationLimited = false;
+        if (byId('notifications-dialog').open) byId('notifications-dialog').close();
+        byId('notifications-filter').value = 'all';
+        renderNotifications();
+      }
+      function renderNotifications() {
+        const unread = notificationEvents.filter(row => row.event_id > notificationSeen).length;
+        const badge = byId('notifications-badge');
+        badge.textContent = unread ? String(unread) : '';
+        badge.classList.toggle('hidden', !unread);
+        byId('open-notifications').setAttribute('aria-label', unread ? 'Notifications, ' + unread + ' unread' : 'Notifications');
+        byId('notifications-read').disabled = !unread;
+        byId('notifications-refresh').disabled = notificationLoading;
+        const list = byId('notifications-list');
+        list.replaceChildren();
+        const status = byId('notifications-message');
+        status.textContent = '';
+        if (!byId('notifications-dialog').open) return;
+        const filter = byId('notifications-filter').value;
+        for (const row of notificationEvents) {
+          const fresh = row.event_id > notificationSeen;
+          if (filter === 'unread' ? !fresh : (filter !== 'all' && row.event_type !== filter)) continue;
+          const isNewOrder = row.event_type === 'created';
+          const li = document.createElement('li');
+          li.className = 'py-3';
+          const title = document.createElement('p');
+          title.className = 'font-semibold';
+          title.textContent = (fresh ? 'Unread · ' : '') + (isNewOrder ? 'New order' : 'Schedule changed') + ' · ' + (row.ypo || 'Order ID ' + row.order_id);
+          const meta = document.createElement('p');
+          meta.className = 'text-slate-600';
+          meta.textContent = (row.actor_email || 'Unknown user') + ' · ' + auditTime(row.occurred_at);
+          li.append(title, meta);
+          if (!isNewOrder) for (const change of notificationChanges(row)) {
+            const detail = document.createElement('p');
+            detail.textContent = notificationFields[change.key] + ': ' + historyValue(change.key,change.old) + ' → ' + historyValue(change.key,change.new);
+            li.append(detail);
+          }
+          list.append(li);
+        }
+        status.textContent = notificationError ? 'Could not refresh alerts. Try Refresh.' :
+          notificationLoading ? 'Checking for updates…' :
+          (list.children.length ? 'Latest first · Madagascar time' : 'No alerts match this view.') +
+          (notificationLimited ? ' Showing alerts from the 250 most recent audit entries.' : '');
+      }
+      async function loadNotifications(force = false) {
+        if (!isAdmin() || !activeUser || notificationLoading || (!force && cloudRevision === notificationRevision)) return;
+        const request = ++notificationRequest, ticket = epoch, revision = cloudRevision;
+        const current = () => request === notificationRequest && ticket === epoch && isAdmin();
+        notificationLoading = true;
+        notificationError = false;
+        renderNotifications();
+        try {
+          const found = [];
+          let before = null;
+          for (let page = 0; page < 5; page += 1) {
+            const {data,error} = await cloud.activity({p_before:before});
+            if (!current()) return;
+            if (error || !Array.isArray(data)) throw error || Error('Invalid alert response');
+            for (const row of data.slice(0,50)) {
+              if (!Number.isSafeInteger(row.event_id) || row.event_id < 1) continue;
+              if (row.event_type === 'created' || (row.event_type === 'updated' && notificationChanges(row).length)) found.push(row);
+            }
+            before = data.length > 50 ? data[49].event_id : null;
+            if (!before) break;
+          }
+          let saved = 0;
+          try { saved = Number(localStorage.getItem(notificationKey())); } catch {}
+          notificationSeen = Math.max(notificationSeen, Number.isSafeInteger(saved) && saved > 0 ? saved : 0);
+          notificationEvents = found;
+          notificationLimited = Boolean(before);
+          notificationRevision = revision;
+        } catch {
+          if (current()) notificationError = true;
+        } finally {
+          if (current()) {
+            notificationLoading = false;
+            renderNotifications();
+            if (!notificationError && cloudRevision !== revision) void loadNotifications();
           }
         }
       }
@@ -548,6 +684,32 @@
           if (!byId('activity-dialog').open) clearActivity();
         });
         byId('activity-form').addEventListener('submit', e => {e.preventDefault(); void loadActivity();});
+        byId('activity-reset').addEventListener('click', () => {
+          byId('activity-form').reset();
+          void loadActivity();
+        });
+        byId('open-notifications').addEventListener('click', () => {
+          if (!isAdmin()) return;
+          byId('notifications-dialog').showModal();
+          renderNotifications();
+          void loadNotifications(true);
+        });
+        byId('notifications-filter').addEventListener('change', renderNotifications);
+        byId('notifications-refresh').addEventListener('click', () => void loadNotifications(true));
+        byId('notifications-read').addEventListener('click', () => {
+          if (!isAdmin() || !notificationEvents.length) return;
+          notificationSeen = Math.max(notificationSeen, notificationEvents[0].event_id);
+          try { localStorage.setItem(notificationKey(), String(notificationSeen)); } catch {}
+          renderNotifications();
+        });
+        window.addEventListener('storage', event => {
+          if (!isAdmin() || event.key !== notificationKey()) return;
+          const saved = Number(event.newValue);
+          if (Number.isSafeInteger(saved) && saved > 0) {
+            notificationSeen = Math.max(notificationSeen, saved);
+            renderNotifications();
+          }
+        });
         byId('activity-more').addEventListener('click', () => void loadActivity(true));
         async function signOut() {
           activeUser = null;
