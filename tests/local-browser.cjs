@@ -11,6 +11,8 @@ const {chromium} = require('playwright');
   page.on('request', r=>net.push(r.url()));
   const url=process.env.FLEXIMP_LOCAL_URL || 'http://127.0.0.1:8877/local/';
   await page.goto(url);
+  assert.match(await page.title(),/YDT - Yarn Delivery Tracking/);
+  assert.equal(await page.locator('img[src="../assets/ydt-icon.svg"]').evaluate(i=>i.naturalWidth>0),true);
   assert.equal(await page.locator('input[type=email]').count(),0);
   await page.getByText('Saved on this browser only').waitFor();
   assert.deepEqual((await page.locator('thead th').allTextContents()).slice(2,6),['Supplier','Ready Date','Mode of Payment','Buyer Name']);

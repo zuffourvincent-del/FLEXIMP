@@ -2,8 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <link rel="icon" type="image/svg+xml" href="../assets/ydt-icon.svg">
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FLEXIMP Local Tracker</title>
+  <title>YDT - Yarn Delivery Tracking | Local</title>
   <link rel="stylesheet" href="../team/assets/tailwind.css">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'">
   <style>
@@ -22,6 +23,7 @@
     #order-modal > div { max-height: calc(100dvh - 2rem); overflow-y: auto; }
     #orders-tbody .work-wrap { min-width: 8rem; max-width: 14rem; }
     .work-wrap { white-space: normal; overflow-wrap: anywhere; }
+    #sign-in-screen h1, header h1 {color:#4a4a4a;}
     @page { size: landscape; margin: 10mm; }
   </style>
 </head>
@@ -40,9 +42,9 @@
   <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
     <div class="w-full max-w-none px-4 sm:px-6 lg:px-8 min-h-14 py-2 flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-3 min-w-0">
-        <div class="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0 font-bold text-xs">FK</div>
+        <img src="../assets/ydt-icon.svg" alt="" width="36" height="36" class="shrink-0">
         <div class="min-w-0">
-          <h1 class="text-base font-bold text-slate-900 truncate">Flexknit Yarn Import Tracker</h1>
+          <h1 class="text-base font-bold text-slate-900 truncate">YDT - Yarn Delivery Tracking</h1>
         </div>
       </div>
 
@@ -327,6 +329,6 @@
 
   <script src="../team/assets/xlsx.js"></script>
   <script src="../team/assets/lucide.js"></script>
-  <script src="app.js?v=20261218-local"></script>
+  <script src="app.js?v=20261218-ydt-local"></script>
 </body>
 </html>

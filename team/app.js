@@ -155,14 +155,14 @@
           const {data, error} = await cloud.load();
           if (ticket !== epoch || sequence !== writeSeq) return;
           if (error?.code === '42501') {
-            lockWorkspace('This account has no FLEXIMP role. Ask your administrator for access.');
+            lockWorkspace('This account has no YDT role. Ask your administrator for access.');
             return;
           }
           if (error) throw error;
           applyState(data);
         } catch {
           if (ticket !== epoch || sequence !== writeSeq) return;
-          if (cloudRevision === null) lockWorkspace('Could not load FLEXIMP. Check your connection, or try signing in again.');
+          if (cloudRevision === null) lockWorkspace('Could not load YDT. Check your connection, or try signing in again.');
           else syncStatus('Connection unavailable · showing the last synced orders');
         } finally {
           if (ticket === epoch && currentPull === pullId) pullInProgress = false;
@@ -349,7 +349,7 @@
           }
           if (!list.childElementCount) {
             const li = document.createElement('li');
-            li.textContent = 'No invitations sent from FLEXIMP yet.';
+            li.textContent = 'No invitations sent from YDT yet.';
             list.append(li);
           }
         } catch {
@@ -371,7 +371,7 @@
           return;
         }
         if (!['viewer','editor'].includes(role)) return;
-        if (!window.confirm('Send a FLEXIMP ' + role + ' invitation to ' + email + '?')) return;
+        if (!window.confirm('Send a YDT ' + role + ' invitation to ' + email + '?')) return;
         const ticket = epoch, request = inviteRequest;
         const current = () => ticket === epoch && request === inviteRequest && isAdmin() && byId('team-dialog').open;
         inviting = true;
@@ -390,7 +390,7 @@
               already_registered:'That account already exists or has an invitation. Check the lists below.',
               invite_locked:'An invitation is already in progress. Check the list before trying again.',
               invalid_email:'Use a Flexknit or Accord Knits work address.',
-              not_admin:'Only a FLEXIMP Admin can invite someone.'
+              not_admin:'Only a YDT Admin can invite someone.'
             })[code] || 'The send was not confirmed. Check the invitation list before trying again.';
           } else {
             msg.textContent = 'Invitation sent to ' + email + '. Acceptance is still pending.';
@@ -481,7 +481,7 @@
         const message = byId('session-message');
         byId('password-sign-in').disabled = !cloud;
         if (!cloud) {
-          message.textContent = 'Cloud setup is not connected. Ask your administrator to finish configuring FLEXIMP.';
+          message.textContent = 'Cloud setup is not connected. Ask your administrator to finish configuring YDT.';
           return;
         }
         cloud.onSession(id => {
@@ -490,7 +490,7 @@
           activeUser = id;
           pullInProgress = false;
           saving = false;
-          lockWorkspace(id ? 'Checking your team access…' : 'Use your FLEXIMP username to sign in.');
+          lockWorkspace(id ? 'Checking your team access…' : 'Use your YDT username to sign in.');
           if (id) void pullOrders(true);
         });
         byId('sign-in-form').addEventListener('submit', async event => {
@@ -498,7 +498,7 @@
           const button = byId('password-sign-in');
           const password = byId('login-password');
           const email = emailForUsername(byId('login-username').value);
-          if (!email) { message.textContent = 'Enter your FLEXIMP username, not your email address.'; return; }
+          if (!email) { message.textContent = 'Enter your YDT username, not your email address.'; return; }
           button.disabled = true;
           try {
             const {error} = await cloud.passwordSignIn(email,password.value);
@@ -600,7 +600,7 @@
             if (ticket !== epoch || !isAdmin() || !byId('team-dialog').open) return;
             if (error) throw error;
             const messages = {
-              exists:'This account already exists. Use Reset staff password if they already have a FLEXIMP role, or assign a role under Existing access.',
+              exists:'This account already exists. Use Reset staff password if they already have a YDT role, or assign a role under Existing access.',
               role_pending:'The account was made, but the role was not confirmed. Check Existing access before retrying.',
               not_staff:'Only current Editors and Viewers can be reset here. Admins must use their own password settings or project-owner recovery.',
               invalid:'Check the work email, role and password rules.',
@@ -663,7 +663,7 @@
         const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
         const link = document.createElement('a');
         link.href = url;
-        link.download = 'FLEXIMP-' + label + '-' + date.slice(0, 10) + '.json';
+        link.download = 'YDT-' + label + '-' + date.slice(0, 10) + '.json';
         document.body.appendChild(link);
         link.click();
         link.remove();
@@ -1145,7 +1145,7 @@
         try {
           restored = readBackup(await file.text());
         } catch {
-          showToast('This is not a valid FLEXIMP backup. No orders were changed.');
+          showToast('This is not a valid YDT or FLEXIMP backup. No orders were changed.');
           return;
         }
         if (ticket !== epoch || !mayEdit() || !isAdmin()) return;

@@ -122,7 +122,7 @@
         const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
         const link = document.createElement('a');
         link.href = url;
-        link.download = 'FLEXIMP-' + label + '-' + date.slice(0, 10) + '.json';
+        link.download = 'YDT-' + label + '-' + date.slice(0, 10) + '.json';
         document.body.appendChild(link);
         link.click();
         link.remove();
@@ -589,7 +589,7 @@
         try {
           restored = readBackup(await file.text());
         } catch {
-          showToast('This is not a valid FLEXIMP backup. No orders were changed.');
+          showToast('This is not a valid YDT or FLEXIMP backup. No orders were changed.');
           return;
         }
         if (!mayEdit()) return;
