@@ -1063,7 +1063,7 @@
 
       function downloadBackup(items = orders, label = "backup") {
         const date = new Date().toISOString();
-        const data = { format: 'fleximp-orders', version: 1, exportedAt: date, orders: items };
+        const data = { format: label === 'unsaved-copy' ? 'fleximp-unsaved-copy' : 'fleximp-orders', version: 1, exportedAt: date, orders: items };
         const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
         const link = document.createElement('a');
         link.href = url;
@@ -1077,6 +1077,7 @@
 
       function readBackup(raw) {
         const data = JSON.parse(raw);
+        if (data?.format === 'fleximp-unsaved-copy') throw Error('Unsaved copies are for review, not full restore.');
         if (!data || data.format !== 'fleximp-orders' || data.version !== 1 || !Array.isArray(data.orders)) {
           throw new Error('Unknown backup format');
         }
@@ -1431,7 +1432,7 @@
           showToast('Exported Flexknit_Yarn_Imports.xlsx');
         } else {
           const headers = Object.keys(rows[0] || {});
-          const csv = [headers.join(','), ...rows.map(r => headers.map(h => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(','))].join('\n');
+          const csv = [headers.join(','), ...rows.map(r => headers.map(h => window.YDT_SAFETY.csvField(r[h])).join(','))].join('\n');
           const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
@@ -1484,13 +1485,15 @@
         if (!file || typeof XLSX === 'undefined' || !mayEdit()) return;
         const expected = cloudRevision;
         const ticket = epoch;
+        try {window.YDT_SAFETY.spreadsheet(file);}
+        catch(error) {showToast(error.message);e.target.value='';return;}
         const reader = new FileReader();
+        reader.onerror = () => {showToast('Could not read the spreadsheet.');e.target.value='';};
         reader.onload = async (evt) => {
           if (ticket !== epoch || !mayEdit()) return;
           try {
-            const wb = XLSX.read(evt.target.result, {type: 'array', raw: true});
+            const {wb,rows} = window.YDT_SAFETY.readSheet(XLSX,evt.target.result,file);
             const date1904 = Boolean(wb.Workbook?.WBProps?.date1904);
-            const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
             if (!rows.length) { showToast('No rows found'); return; }
             if (wb.Sheets['Split Shipments'] || rows.some(row => row['Ordered (kg)'] != null && row['Ordered (kg)'] !== '')) {
               showToast('Use a full JSON backup to restore split shipments. This Excel report was not imported.');
@@ -1518,13 +1521,15 @@
               ...(teamAdditions ? {followUpOwner: String(r['Follow-up Owner'] || '').trim().slice(0,254),
                 nextAction: String(r['Next Action'] || '').trim().slice(0,300)} : {})
             }));
+            if (!window.YDT_SAFETY.confirmImport(orders,imported)) return;
             if (await replaceOrders([...imported, ...orders], expected)) {
               showToast(`Imported ${imported.length} order(s)`);
             }
           } catch (err) {
-            showToast('Import not saved. Check the spreadsheet fields and dates.');
+            showToast(err instanceof Error && err.message ? 'Import not saved. ' + err.message.slice(0,180) : 'Import not saved. Check the spreadsheet.');
+          } finally {
+            e.target.value = '';
           }
-          e.target.value = '';
         };
         reader.readAsArrayBuffer(file);
       });
@@ -1570,13 +1575,16 @@
         const ticket = epoch;
         let restored;
         try {
+          window.YDT_SAFETY.backup(file);
           restored = readBackup(await file.text());
-        } catch {
-          showToast('This is not a valid YDT or FLEXIMP backup. No orders were changed.');
+          if (restored.length > 5000) throw Error('Too many backup rows');
+        } catch (error) {
+          showToast(error instanceof Error && /Unsaved copies|split shipments/.test(error.message) ? error.message : 'This is not a valid backup. No orders were changed.');
           return;
         }
         if (ticket !== epoch || !mayEdit() || !isAdmin()) return;
         if (!window.confirm('Replace all ' + orders.length + ' current order(s) with ' + restored.length + ' order(s) from this backup? Download a backup first if you want to keep your current orders.')) return;
+        if (orders.length) downloadBackup(orders,'before-restore');
         if (await replaceOrders(restored, expected)) showToast('Restored ' + restored.length + ' order(s)');
       });
 
