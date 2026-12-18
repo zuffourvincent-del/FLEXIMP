@@ -45,6 +45,47 @@
       let supplierDirectory = [];
       let orders = [], historyRequest = 0, inviteRequest = 0, inviting = false, inviteReady = false;
       let attentionDate = '';
+      let splitDraft = null, splitDirty = false;
+      const splitKg = new Intl.NumberFormat('en', {maximumFractionDigits:3});
+      const kg = grams => splitKg.format(grams / 1000) + ' kg';
+      function grams(input) {
+        const v = String(input).trim();
+        if (!/^\d{1,9}(?:[.,]\d{1,3})?$/.test(v)) throw Error('Enter kg without thousands separators, with up to three decimal places.');
+        const [whole, fraction = ''] = v.split(/[.,]/);
+        return Number(whole) * 1000 + Number(fraction.padEnd(3,'0'));
+      }
+      function balance(split) {
+        const shipped = split.legs.reduce((n, leg) => n + leg.shippedGrams, 0);
+        const received = split.legs.reduce((n, leg) => n + leg.receivedGrams, 0);
+        return {shipped, received, open:split.orderedGrams - received, unshipped:split.orderedGrams - shipped};
+      }
+      function validateSplit(split) {
+        if (!split || !Number.isSafeInteger(split.orderedGrams) || split.orderedGrams < 1 ||
+            split.orderedGrams > 999999999999 || !Array.isArray(split.legs) || split.legs.length > 20) throw Error('Enter a positive ordered weight and no more than 20 shipments.');
+        const ids = new Set();
+        for (const leg of split.legs) {
+          if (!leg || typeof leg.id !== 'string' || !/^[a-z0-9-]{1,64}$/.test(leg.id) || ids.has(leg.id) ||
+              typeof leg.ref !== 'string' || !leg.ref.trim() || leg.ref.length > 80 ||
+              !['SEA','AIR','COU'].includes(leg.mode)) throw Error('Each shipment needs a reference and a transport mode.');
+          ids.add(leg.id);
+          for (const value of [leg.shippedGrams,leg.receivedGrams]) {
+            if (!Number.isSafeInteger(value) || value < 0 || value > 999999999999) throw Error('Enter a valid shipment weight.');
+          }
+          if (leg.receivedGrams > leg.shippedGrams) throw Error(leg.ref + ': received cannot exceed shipped.');
+          for (const date of [leg.etd,leg.eta]) {
+            if (typeof date !== 'string' || (date && date < '0001-01-01') || importDate(date) !== date) throw Error('Enter a valid shipment date.');
+          }
+          if (leg.etd && leg.eta && leg.etd > leg.eta) throw Error(leg.ref + ': ETA cannot be before ETD.');
+        }
+        if (balance(split).unshipped < 0) throw Error('Total shipped exceeds the order weight.');
+        return split;
+      }
+      function shipmentStatus(order) {
+        if (!order.split) return order.status;
+        const b = balance(order.split);
+        return b.open === 0 ? 'Delivered' : b.received > 0 ? 'Part delivered' :
+          b.shipped > 0 ? 'In Transit' : 'Awaiting shipment';
+      }
       const workDateFormatter = new Intl.DateTimeFormat('en', {
         timeZone: 'Indian/Antananarivo', year: 'numeric', month: '2-digit', day: '2-digit'
       });
@@ -54,8 +95,10 @@
       }
 
       function attention(order, today) {
-        const delivered = order.status === 'Delivered';
-        const dates = order.status === 'In Production' ? [order.etd, order.eta, order.inHouse] : [order.eta, order.inHouse];
+        const delivered = shipmentStatus(order) === 'Delivered';
+        const dates = order.split ? order.split.legs.flatMap(leg =>
+          leg.shippedGrams && leg.receivedGrams === leg.shippedGrams ? [] :
+            leg.shippedGrams ? [leg.eta] : [leg.etd,leg.eta]) : order.status === 'In Production' ? [order.etd, order.eta, order.inHouse] : [order.eta, order.inHouse];
         return {
           late: !delivered && dates.some(date => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && date < today),
           unpaid: order.paid === 'Pending',
@@ -82,7 +125,7 @@
           byId(id).disabled = !mayEdit();
         }
         for (const el of byId('orders-tbody').querySelectorAll('[data-action]')) {
-          el.disabled = el.dataset.action === 'history' ? !cloudRole : !mayEdit();
+          el.disabled = ['history','split'].includes(el.dataset.action) ? !cloudRole : !mayEdit();
           if (el.dataset.action === 'delete') el.hidden = !isAdmin();
         }
         byId('order-form').querySelector('[type=submit]').disabled = !mayEdit();
@@ -91,6 +134,7 @@
           clearInvitations();
         }
         byId('send-invite').disabled = !isAdmin() || !inviteReady || inviting;
+        if (splitDraft) updateSplitControls();
       }
 
       function applyState(state) {
@@ -263,7 +307,7 @@
         paid: 'Payment status', followUpOwner: 'Follow-up owner', nextAction: 'Next action',
         ypo: 'YPO reference', focus: 'FOCUS reference', supplier: 'Supplier', origin: 'Origin',
         payment: 'Mode of payment', mode: 'Shipment mode', readyDate: 'Ready date',
-        carrier: 'Carrier', buyer: 'Buyer', usd: 'Invoice value (USD)'
+        carrier: 'Carrier', buyer: 'Buyer', usd: 'Invoice value (USD)', shipmentAmounts: 'Split quantities', shipmentDates: 'Split ETD / ETA'
       };
       function clearHistory() {
         historyRequest += 1;
@@ -554,7 +598,7 @@
 
       // Notifications reuse the existing Admin-only, server-written audit history.
       // Only a read marker is kept on this browser; order details stay in memory.
-      const notificationFields = {etd:'ETD', eta:'ETA', baseEta:'Original ETA'};
+      const notificationFields = {etd:'ETD', eta:'ETA', baseEta:'Original ETA', shipmentDates:'Split ETD / ETA'};
       let notificationRequest = 0, notificationLoading = false, notificationRevision = null;
       let notificationEvents = [], notificationSeen = 0, notificationLimited = false;
       let notificationError = false, notificationInitialized = false;
@@ -873,6 +917,144 @@
         window.addEventListener('online', () => pullOrders(true));
         setInterval(() => { if (!document.hidden) void pullOrders(); }, 15000);
       }
+      function updateSplitControls() {
+        if (!cloudRole) {closeSplit(true);return;}
+        const editable = mayEdit() && splitDraft.editable;
+        for (const input of byId('split-form').querySelectorAll('input,select,button')) input.disabled = !editable;
+        byId('split-save').disabled = !editable || splitDraft.revision !== cloudRevision;
+        byId('split-add').disabled = !editable || byId('split-legs').children.length >= 20;
+        for (const remove of byId('split-legs').querySelectorAll('[data-split-remove]')) {
+          remove.disabled = !editable || (!isAdmin() && remove.dataset.hasShipment === 'true');
+        }
+        if (!saving && splitDraft.revision !== cloudRevision && splitDraft.editable) byId('split-message').textContent =
+          'Orders changed while this window was open. Copy any unsaved values, then close and reopen Shipments.';
+      }
+      function addSplitRow(leg, fallbackMode) {
+        const row = document.createElement('fieldset');
+        row.className = 'split-leg';
+        row.dataset.id = leg?.id || crypto.randomUUID();
+        const label = document.createElement('legend');
+        label.textContent = 'Shipment';
+        row.append(label);
+        const input = (title, key, type, value, limit) => {
+          const wrap = document.createElement('label'), field = document.createElement('input');
+          wrap.textContent = title;
+          field.type = type;
+          field.dataset.field = key;
+          field.value = value;
+          if (limit) field.maxLength = limit;
+          if (key.endsWith('Grams')) {field.inputMode = 'decimal';field.placeholder = '0';}
+          if (type === 'date') {field.min = '0001-01-01';field.max = '9999-12-31';}
+          wrap.append(field);
+          row.append(wrap);
+          return field;
+        };
+        const ref = input('Shipment reference', 'ref','text',leg?.ref ?? '',80);
+        ref.placeholder = 'e.g. BL, AWB or booking number';
+        const wrap = document.createElement('label'), mode = document.createElement('select');
+        wrap.textContent = 'Mode';
+        mode.dataset.field = 'mode';
+        for (const [value,title] of [['SEA','Sea'],['AIR','Air'],['COU','Courier']]) mode.add(new Option(title,value));
+        mode.value = leg?.mode || (['SEA','AIR','COU'].includes(fallbackMode) ? fallbackMode : 'SEA');
+        wrap.append(mode);
+        row.append(wrap);
+        input('ETD','etd','date',leg?.etd ?? '');
+        input('ETA','eta','date',leg?.eta ?? '');
+        input('Shipped (kg)','shippedGrams','text',leg ? leg.shippedGrams / 1000 : '',13);
+        input('Received (kg)','receivedGrams','text',leg ? leg.receivedGrams / 1000 : '',13);
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'text-rose-800 underline text-sm';
+        remove.textContent = 'Remove shipment';
+        remove.dataset.splitRemove = '';
+        remove.dataset.hasShipment = String(Boolean(leg?.shippedGrams));
+        remove.addEventListener('click', () => {
+          if (!mayEdit() || (!isAdmin() && leg?.shippedGrams)) return;
+          if (leg && !window.confirm('Remove saved shipment ' + leg.ref + ' from this order? This takes effect when you save.')) return;
+          row.remove();
+          splitDirty = true;
+          updateSplitControls();
+          previewSplit();
+          if (!byId('split-add').disabled) byId('split-add').focus();
+        });
+        row.append(remove);
+        byId('split-legs').append(row);
+        return ref;
+      }
+      function readSplit() {
+        const weight = byId('split-ordered').value;
+        const legs = [...byId('split-legs').children].map(row => {
+          const entries = Object.fromEntries([...row.querySelectorAll('[data-field]')].map(el => {
+            if (!el.validity.valid) throw Error('Enter a valid shipment date.');
+            return [el.dataset.field, el.dataset.field.endsWith('Grams') ? grams(el.value.trim() || '0') : el.value.trim()];
+          }));
+          return {id:row.dataset.id,...entries};
+        });
+        return {orderedGrams:weight.trim() ? grams(weight) : 0, legs};
+      }
+      function previewSplit() {
+        byId('split-empty').classList.toggle('hidden', Boolean(byId('split-legs').children.length));
+        let b;
+        try { b=balance(readSplit()); } catch {}
+        for (const [id,key] of [['split-shipped','shipped'],['split-received','received'],['split-not-shipped','unshipped'],['split-outstanding','open']]) {
+          const value = b?.[key];
+          byId(id).textContent = Number.isFinite(value) && value >= 0 ? kg(value) : '—';
+        }
+      }
+      function closeSplit(force = false) {
+        if (!splitDraft) return;
+        if (!force && splitDirty && !window.confirm('Discard unsaved shipment changes?')) return;
+        const before = splitDraft;
+        splitDraft = null;
+        splitDirty = false;
+        byId('split-dialog').close();
+        byId('split-form').reset();
+        byId('split-legs').replaceChildren();
+        byId('split-message').textContent = '';
+        if (cloudRole) [...byId('orders-tbody').querySelectorAll('[data-action="split"]')].find(el => el.dataset.id === before.id)?.focus();
+      }
+      function openSplit(order) {
+        splitDraft = {id:order.id,mode:order.mode,revision:cloudRevision,ticket:epoch,editable:mayEdit()};
+        splitDirty = false;
+        byId('split-title').textContent = 'Split shipments · ' + order.ypo;
+        byId('split-ordered').value = order.split ? order.split.orderedGrams / 1000 : '';
+        byId('split-legs').replaceChildren();
+        for (const leg of order.split?.legs || []) addSplitRow(leg,order.mode);
+        byId('split-add').classList.toggle('hidden',!splitDraft.editable);
+        byId('split-save').classList.toggle('hidden',!splitDraft.editable);
+        byId('split-message').textContent = splitDraft.editable ?
+          'Only an Admin can remove a saved shipment with shipped yarn.' : 'View only.';
+        updateSplitControls();
+        previewSplit();
+        byId('split-dialog').showModal();
+      }
+      byId('split-close').addEventListener('click', () => closeSplit());
+      byId('split-dialog').addEventListener('cancel', e => {e.preventDefault();closeSplit();});
+      byId('split-form').addEventListener('input', () => {splitDirty=true;previewSplit();});
+      byId('split-add').addEventListener('click', () => {
+        if (!splitDraft?.editable || !mayEdit() || byId('split-legs').children.length >= 20) return;
+        addSplitRow(null, splitDraft.mode).focus();
+        splitDirty=true;
+        updateSplitControls();
+        previewSplit();
+      });
+      byId('split-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const draft = splitDraft;
+        if (!draft?.editable || !mayEdit() || draft.ticket !== epoch || draft.revision !== cloudRevision) return;
+        let value;
+        try { value=validateSplit(readSplit()); }
+        catch (error) {byId('split-message').textContent=error.message;return;}
+        const current = orders.find(order => order.id === draft.id);
+        if (!current) return;
+        if (await replaceOrders(orders.map(order => order.id === draft.id ? {...current,split:value} : order),draft.revision)) {
+          if (splitDraft === draft) closeSplit(true);
+          showToast('Shipments saved · ' + kg(balance(value).open) + ' outstanding');
+        } else if (splitDraft === draft && cloudRevision === draft.revision) {
+          byId('split-message').textContent = 'Save wasn’t confirmed. Review the sync message before trying again.';
+        }
+      });
+
       function escapeHTML(value) {
         return String(value ?? '').replace(/[&<>"']/g, ch => ({
           '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -916,6 +1098,10 @@
             if (!Object.hasOwn(order, name)) continue;
             if (!Number.isFinite(order[name])) throw new Error('Invalid number');
             clean[name] = order[name];
+          }
+          if (Object.hasOwn(order,'split')) {
+            validateSplit(order.split);
+            clean.split = structuredClone(order.split);
           }
           return clean;
         });
@@ -1021,7 +1207,7 @@
             if (priority === 'any' ? !Object.values(flags).some(Boolean) : !flags[priority]) return false;
           }
           if (sup !== 'ALL' && o.supplier !== sup) return false;
-          if (mode !== 'ALL' && o.mode !== mode) return false;
+          if (mode !== 'ALL' && !(o.split?.legs.length ? o.split.legs.some(leg => leg.mode === mode) : o.mode === mode)) return false;
           const ex = document.getElementById('filter-exemption').value;
           if (ex !== 'ALL' && (o.exemption || 'No Delay') !== ex) return false;
           if (pay !== 'ALL' && o.paid !== pay) return false;
@@ -1037,7 +1223,8 @@
         const sea = orders.filter(o => o.mode === 'SEA').length;
         const air = orders.filter(o => o.mode === 'AIR').length;
         const courier = orders.filter(o => o.mode === 'COU').length;
-        const active = orders.filter(o => o.status === 'In Transit' || o.status === 'Customs / Port').length;
+        const active = orders.filter(o => o.split ? balance(o.split).shipped > balance(o.split).received :
+          o.status === 'In Transit' || o.status === 'Customs / Port').length;
         document.getElementById('kpi-total').textContent = orders.length;
         document.getElementById('kpi-modes').textContent = `${sea} SEA • ${air} AIR • ${courier} COU`;
         document.getElementById('kpi-active').textContent = active;
@@ -1090,25 +1277,25 @@
                 <div class="text-[11px] font-medium text-slate-800">${escapeHTML(o.buyer || '—')}</div>
               </td>
               <td class="py-2 px-1 whitespace-nowrap">
-                <select data-action="ship-mode" data-id="${escapeHTML(o.id)}" class="text-[11px] font-semibold px-1 py-1 rounded-md border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+                ${o.split ? `<span title="See modes in Shipments">${escapeHTML([...new Set(o.split.legs.map(leg => leg.mode))].join(" / ") || "By shipment")}</span>` : `<select data-action="ship-mode" data-id="${escapeHTML(o.id)}" class="text-[11px] font-semibold px-1 py-1 rounded-md border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
                   <option value="SEA" ${o.mode === 'SEA' ? 'selected' : ''}>SEA</option>
                   <option value="AIR" ${o.mode === 'AIR' ? 'selected' : ''}>AIR</option>
                   <option value="COU" ${o.mode === 'COU' ? 'selected' : ''}>COU</option>
-                </select>
+                </select>`}
               </td>
               <td class="py-2 px-1 whitespace-nowrap">
-                <div class="relative inline-flex items-center justify-between gap-1 px-1.5 py-1 rounded border border-slate-200 bg-white text-[11px] text-slate-700 w-[76px] hover:border-blue-400">
+                ${o.split ? `<span title="See dates in Shipments">By shipment</span>` : `<div class="relative inline-flex items-center justify-between gap-1 px-1.5 py-1 rounded border border-slate-200 bg-white text-[11px] text-slate-700 w-[76px] hover:border-blue-400">
                   <span>${formatDDMMYY(o.etd)}</span>
                   <i data-lucide="calendar" class="w-3 h-3 text-slate-400 shrink-0"></i>
                   <input type="date" data-action="etd" data-id="${escapeHTML(o.id)}" value="${escapeHTML(o.etd)}" class="opacity-0 absolute inset-0 w-full h-full cursor-pointer" />
-                </div>
+                </div>`}
               </td>
               <td class="py-2 px-1 whitespace-nowrap">
-                <div title="${(o.exemption && o.exemption !== 'No Delay') ? 'Delayed +' + (o.delayDays || 0) + 'd (' + escapeHTML(o.exemption) + ')' : 'On Schedule'}" class="relative inline-flex items-center justify-between gap-1 px-1.5 py-1 rounded border ${(o.exemption && o.exemption !== 'No Delay') ? 'border-rose-400 bg-rose-50 text-rose-700' : 'border-slate-200 bg-white text-slate-800'} text-[11px] font-semibold w-[76px] hover:border-blue-400">
+                ${o.split ? `<span title="See dates in Shipments">By shipment</span>` : `<div title="${(o.exemption && o.exemption !== 'No Delay') ? 'Delayed +' + (o.delayDays || 0) + 'd (' + escapeHTML(o.exemption) + ')' : 'On Schedule'}" class="relative inline-flex items-center justify-between gap-1 px-1.5 py-1 rounded border ${(o.exemption && o.exemption !== 'No Delay') ? 'border-rose-400 bg-rose-50 text-rose-700' : 'border-slate-200 bg-white text-slate-800'} text-[11px] font-semibold w-[76px] hover:border-blue-400">
                   <span>${formatDDMMYY(o.eta)}</span>
                   <i data-lucide="calendar" class="w-3 h-3 ${(o.exemption && o.exemption !== 'No Delay') ? 'text-rose-500' : 'text-slate-400'} shrink-0"></i>
                   <input type="date" data-action="eta" data-id="${escapeHTML(o.id)}" value="${escapeHTML(o.eta)}" class="opacity-0 absolute inset-0 w-full h-full cursor-pointer" />
-                </div>
+                </div>`}
               </td>
               <td class="py-2 px-1 whitespace-nowrap">
                 <div class="relative inline-flex items-center justify-between gap-1 px-1.5 py-1 rounded border border-slate-200 bg-white text-[11px] text-slate-700 w-[76px] hover:border-blue-400">
@@ -1139,12 +1326,12 @@
               </td>
 
               <td class="py-2 px-1 whitespace-nowrap">
-                <select data-action="status" data-id="${escapeHTML(o.id)}" class="text-[11px] font-medium px-1 py-1 rounded-md border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+                ${o.split ? `<span class="work-pill">${shipmentStatus(o)}</span>` : `<select data-action="status" data-id="${escapeHTML(o.id)}" class="text-[11px] font-medium px-1 py-1 rounded-md border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
                   <option value="In Production" ${o.status === 'In Production' ? 'selected' : ''}>In Production</option>
                   <option value="In Transit" ${o.status === 'In Transit' ? 'selected' : ''}>In Transit</option>
                   <option value="Customs / Port" ${o.status === 'Customs / Port' ? 'selected' : ''}>Customs / Port</option>
                   <option value="Delivered" ${o.status === 'Delivered' ? 'selected' : ''}>Delivered</option>
-                </select>
+                </select>`}
               </td>
               <td class="py-2 px-1 text-xs work-wrap">
                 ${Object.entries(attention(o,today)).filter(([,yes]) => yes).map(([key]) => '<span class="work-pill">' + attentionLabels[key] + '</span>').join('')}
@@ -1152,6 +1339,8 @@
                 ${o.nextAction ? '<div>' + escapeHTML(o.nextAction) + '</div>' : ''}
               </td>
               <td class="py-2 px-1 text-right whitespace-nowrap">
+                <button type="button" data-action="split" data-id="${escapeHTML(o.id)}" aria-label="Shipments for ${escapeHTML(o.ypo)}" class="mr-1.5 text-xs font-semibold text-blue-700 underline">Shipments${o.split ? ' (' + o.split.legs.length + ')' : ''}</button>
+                ${o.split ? `<small data-split-display>${kg(balance(o.split).open)} outstanding</small>` : ''}
                 ${teamAdditions ? `<button type="button" data-action="history" data-id="${escapeHTML(o.id)}" class="mr-1.5 text-[11px] font-medium text-blue-700">History</button>` : ''}
                 <button type="button" data-action="edit" data-id="${escapeHTML(o.id)}" class="text-[11px] text-blue-600 hover:text-blue-800 font-medium mr-1.5">Edit</button>
                 <button type="button" data-action="delete" data-id="${escapeHTML(o.id)}" class="text-[11px] text-rose-600 hover:text-rose-800 font-medium">Del</button>
@@ -1192,6 +1381,8 @@
         document.getElementById('f-inhouse').value = item ? (item.inHouse || '') : '';
         document.getElementById('f-exemption').value = item ? (item.exemption || 'No Delay') : 'No Delay';
         document.getElementById('f-status').value = item ? item.status : 'In Transit';
+        document.getElementById('f-status').disabled = Boolean(item?.split);
+        document.getElementById('f-status').title = item?.split ? 'Tracked from received quantity in Shipments' : '';
         document.getElementById('f-buyer').value = item ? (item.buyer || '') : '';
         document.getElementById('f-usd').value = item ? item.usd : '';
         document.getElementById('f-paid').value = item ? item.paid : 'Pending';
@@ -1221,12 +1412,21 @@
           'Buyer Name': o.buyer || '',
           'Invoice Value (USD)': Number(o.usd || 0),
           'Payment Status': o.paid,
-          'Shipment Status': o.status,
+          'Shipment Status': shipmentStatus(o),
+          'Ordered (kg)': o.split ? o.split.orderedGrams / 1000 : '',
+          'Shipped (kg)': o.split ? balance(o.split).shipped / 1000 : '',
+          'Received (kg)': o.split ? balance(o.split).received / 1000 : '',
+          'Outstanding (kg)': o.split ? balance(o.split).open / 1000 : '',
           ...(teamAdditions ? {'Follow-up Owner': o.followUpOwner || '', 'Next Action': o.nextAction || ''} : {})
         }));
         if (typeof XLSX !== 'undefined') {
           const wb = XLSX.utils.book_new();
           XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Yarn_Imports');
+          const legs = getFiltered().flatMap(order => (order.split?.legs || []).map(leg => ({
+            'YPO Ref':order.ypo, 'Order ID':order.id, 'Shipment Ref':leg.ref, Mode:leg.mode, ETD:leg.etd, ETA:leg.eta,
+            'Shipped (kg)':leg.shippedGrams / 1000, 'Received (kg)':leg.receivedGrams / 1000
+          })));
+          if (legs.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(legs), 'Split Shipments');
           XLSX.writeFile(wb, 'Flexknit_Yarn_Imports.xlsx');
           showToast('Exported Flexknit_Yarn_Imports.xlsx');
         } else {
@@ -1292,6 +1492,11 @@
             const date1904 = Boolean(wb.Workbook?.WBProps?.date1904);
             const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
             if (!rows.length) { showToast('No rows found'); return; }
+            if (wb.Sheets['Split Shipments'] || rows.some(row => row['Ordered (kg)'] != null && row['Ordered (kg)'] !== '')) {
+              showToast('Use a full JSON backup to restore split shipments. This Excel report was not imported.');
+              e.target.value = '';
+              return;
+            }
             const imported = rows.map((r, i) => ({
               id: crypto.randomUUID(),
               ypo: String(r['YPO Ref'] || r['YPO'] || r['PO'] || '').trim(),
@@ -1386,6 +1591,7 @@
         const order = orders.find(x => x.id === button.dataset.id);
         if (!order) return;
         if (button.dataset.action === 'history') { await openHistory(order); return; }
+        if (button.dataset.action === 'split') { openSplit(order); return; }
         if (!mayEdit()) return;
         if (button.dataset.action === 'edit') openModal(order);
         if (button.dataset.action === 'delete' && isAdmin() &&
@@ -1478,6 +1684,7 @@
           rec.delayDays = previous.delayDays || 0;
           rec.baseEta = previous.baseEta || addDays(rec.eta, -rec.delayDays);
         } else if (previous) rec.baseEta = addDays(rec.eta, -rec.delayDays);
+        if (previous?.split) rec.split = previous.split;
         const nextOrders = id ? orders.map(x => x.id === id ? rec : x) : [rec, ...orders];
         if (!await replaceOrders(nextOrders, modalRevision)) return;
         closeModal();

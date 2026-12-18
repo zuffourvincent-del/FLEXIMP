@@ -20,6 +20,21 @@
     [data-team-addition][hidden] { display: none !important; }
     .work-pill { display: inline-block; margin: 0 .2rem .15rem 0; border-radius: .375rem; background: #fef3c7; color: #78350f; padding: .125rem .3rem; font-size: .7rem; line-height: 1.2; }
     .work-dialog { width: min(94vw, 36rem); max-height: 86vh; overflow: auto; margin: auto; }
+    #split-dialog { width:min(94vw,66rem); }
+    .split-totals { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.55rem; }
+    .split-totals div { padding:.65rem; border-radius:.45rem; background:#f1f5f9; }
+    .split-totals div:last-child { background:#fff1f2; }
+    .split-totals dd { margin:0; color:#0f172a; font-size:1.05rem; font-weight:700; }
+    .split-leg { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.55rem; border:1px solid #cbd5e1; border-radius:.45rem; padding:.7rem; margin:.6rem 0; }
+    .split-leg legend { padding:0 .4rem; font-weight:700; }
+    #split-dialog label { display:block; font-size:.82rem; font-weight:600; color:#334155; }
+    #split-dialog label input,#split-dialog label select { display:block; width:100%; margin-top:.2rem; padding:.45rem; border:1px solid #cbd5e1; border-radius:.35rem; background:#fff; }
+    #split-dialog label :disabled { background:#f8fafc; color:#334155; opacity:1; }
+    .split-controls { display:flex; gap:.6rem; flex-wrap:wrap; margin:.75rem 0; }
+    [data-split-display] { display:block; margin-top:.2rem; white-space:nowrap; color:#475569; }
+    @media(max-width:640px) {
+      .split-totals,.split-leg { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    }
     #activity-dialog { width: min(94vw, 57rem); }
     .audit-event { display:grid; grid-template-columns:9rem 12rem minmax(0,1fr); gap:1rem; padding:.9rem .35rem; }
     .audit-event time, .audit-field { color:#475569; }
@@ -476,6 +491,29 @@
     <ol id="notifications-list" class="divide-y text-sm work-wrap"></ol>
   </dialog>
 
+  <dialog id="split-dialog" aria-labelledby="split-title" class="work-dialog rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+    <div class="mb-3 flex items-center justify-between gap-3">
+      <h2 id="split-title" class="text-lg font-bold">Split shipments</h2>
+      <button type="button" id="split-close" class="rounded border border-slate-300 px-3 py-1 text-sm">Close</button>
+    </div>
+    <p class="mb-3 text-sm text-slate-600">Keep a single YPO and add each shipment separately. Use actual shipped and received weights, not booked weights. Add a future shipment with 0 kg shipped if needed.</p>
+    <form id="split-form">
+      <label class="mb-3" style="max-width:18rem">Total ordered (kg) <input id="split-ordered" type="text" inputmode="decimal" maxlength="13" placeholder="e.g. 1,000 as 1000" autocomplete="off"></label>
+      <dl class="split-totals mb-3 text-sm">
+        <div><dt>Shipped</dt><dd id="split-shipped">—</dd></div>
+        <div><dt>Received</dt><dd id="split-received">—</dd></div>
+        <div><dt>Not yet shipped</dt><dd id="split-not-shipped">—</dd></div>
+        <div><dt>Outstanding to receive</dt><dd id="split-outstanding">—</dd></div>
+      </dl>
+      <p id="split-empty" class="my-2 text-sm text-slate-600">No shipments are recorded for this order.</p>
+      <div id="split-legs"></div>
+      <div class="split-controls">
+        <button type="button" id="split-add" class="rounded border border-slate-300 px-3 py-2 text-sm font-semibold">+ Add shipment</button>
+        <button type="submit" id="split-save" class="rounded bg-blue-700 px-3 py-2 text-sm font-semibold text-white">Save shipments</button>
+      </div>
+      <p id="split-message" role="status" class="my-2 text-sm text-slate-700"></p>
+    </form>
+  </dialog>
   <dialog id="history-dialog" aria-labelledby="history-title" class="work-dialog rounded-xl border border-slate-200 bg-white p-5 shadow-xl backdrop:bg-slate-900/50">
     <div class="mb-3 flex items-center justify-between gap-3">
       <h2 id="history-title" class="text-lg font-bold work-wrap">Order history</h2>
@@ -491,6 +529,6 @@
   <script src="assets/lucide.js"></script>
   <script src="config.js?v=a8fb4c0d41e7"></script>
   <script src="cloud.js?v=20261218-usernames"></script>
-  <script src="app.js?v=20261218-ydt-quiet-alerts"></script>
+  <script src="app.js?v=20261218-ydt-splits"></script>
 </body>
 </html>
