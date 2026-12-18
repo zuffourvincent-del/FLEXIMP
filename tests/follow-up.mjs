@@ -99,6 +99,16 @@ try {
   assert.equal(await target('viewer@flexknit.com'),viewer);
   assert.equal(await target('admin@flexknit.com'),null);
   assert.equal(await target('unknown@flexknit.com'),null);
+  await db.exec('reset role');
+  await db.exec(await file('../supabase/migrations/202612180004_fleximp_supplier_directory.sql'));
+  await db.query("insert into fleximp_private.supplier_directory values ('fixture supplier','Fixture Supplier')");
+  await role(viewer);
+  assert.deepEqual((await state()).supplier_names,['Fixture Supplier']);
+  assert.equal((await state()).revision,10);
+  await assert.rejects(db.query('select * from fleximp_private.supplier_directory'),{code:'42501'});
+  await role(null);
+  await assert.rejects(state(),{code:'42501'});
+  console.log('PASS: private supplier directory loads for signed-in members without changing orders.');
   console.log('PASS: admin audit records add/edit/delete, snapshots deleted YPOs, filters, and rejects non-admins.');
   console.log('PASS: Ready Date accepts valid dates, preserves old-client saves and clears explicitly.');
   console.log('PASS: migration preserves data, older tabs preserve follow-up, explicit clears work, validation and role/conflict checks hold, audit is exact.');

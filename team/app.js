@@ -42,6 +42,7 @@
       let activeUser = null, epoch = 0, writeSeq = 0, pullId = 0, pullInProgress = false;
       let cloudRole = null, cloudRevision = null, saving = false, modalRevision = null;
       let unsavedOrders = null;
+      let supplierDirectory = [];
       let orders = [], historyRequest = 0, inviteRequest = 0, inviting = false, inviteReady = false;
       let attentionDate = '';
       const workDateFormatter = new Intl.DateTimeFormat('en', {
@@ -97,7 +98,12 @@
           throw new Error('Invalid workspace response');
         }
         const today = workDate();
-        const changed = cloudRevision !== state.revision || cloudRole !== state.role || attentionDate !== today;
+        const suppliedNames = Array.isArray(state.supplier_names) ? state.supplier_names : supplierDirectory;
+        const nextNames = suppliedNames.filter(x => typeof x === 'string' && x.trim() && x.length <= 256);
+        const suppliersChanged = nextNames.length !== supplierDirectory.length ||
+          nextNames.some((name, i) => name !== supplierDirectory[i]);
+        supplierDirectory = nextNames;
+        const changed = suppliersChanged || cloudRevision !== state.revision || cloudRole !== state.role || attentionDate !== today;
         attentionDate = today;
         cloudRole = state.role;
         cloudRevision = state.revision;
@@ -113,6 +119,7 @@
         cloudRole = null;
         cloudRevision = null;
         orders = [];
+        supplierDirectory = [];
         unsavedOrders = null;
         byId('filter-attention').value = 'all';
         renderAll(); // Remove signed-in data from the page when access ends.
@@ -744,24 +751,34 @@
       }
 
       function getSuppliersList() {
-        const fromOrders = orders.map(o => o.supplier).filter(Boolean);
-        return [...new Set(fromOrders)].sort();
+        const fromOrders = [...new Set(orders.map(o => o.supplier).filter(Boolean))];
+        const existing = new Set(fromOrders.map(x => x.trim().replace(/\s+/g,' ').toLowerCase()));
+        const extra = supplierDirectory.filter(x => !existing.has(x.trim().replace(/\s+/g,' ').toLowerCase()));
+        return [...new Set([...fromOrders,...extra])].sort((a,b) => a.localeCompare(b));
+      }
+      function knownSupplierOrigin(name) {
+        const key = name.trim().replace(/\s+/g,' ').toLowerCase();
+        if (!key || name === '__NEW__') return '';
+        const observed = new Set(orders.filter(o => o.supplier?.trim().replace(/\s+/g,' ').toLowerCase() === key)
+          .map(o => o.origin).filter(x => x && x !== 'OTHER'));
+        return observed.size === 1 ? [...observed][0] : '';
       }
 
       function populateSupplierDropdowns(selectedValue) {
         const list = getSuppliersList();
         const filterEl = document.getElementById('filter-supplier');
         const prevFilter = filterEl.value;
-        filterEl.innerHTML = '<option value="ALL">All Suppliers</option>' + list.map(s => `<option value="${escapeHTML(s)}">${escapeHTML(s)}</option>`).join('');
-        if (prevFilter && (prevFilter === 'ALL' || list.includes(prevFilter))) filterEl.value = prevFilter;
+        const orderSuppliers = [...new Set(orders.map(o => o.supplier).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+        filterEl.innerHTML = '<option value="ALL">All Suppliers</option>' + orderSuppliers.map(s => `<option value="${escapeHTML(s)}">${escapeHTML(s)}</option>`).join('');
+        if (prevFilter && (prevFilter === 'ALL' || orderSuppliers.includes(prevFilter))) filterEl.value = prevFilter;
 
         if (selectedValue === undefined && !byId('order-modal').classList.contains('hidden')) return;
         const modalEl = document.getElementById('f-supplier');
-        modalEl.innerHTML = list.map(s => `<option value="${escapeHTML(s)}">${escapeHTML(s)}</option>`).join('') + '<option value="__NEW__">+ Add New Supplier...</option>';
+        modalEl.innerHTML = (list.length ? '<option value="">Select supplier</option>' : '') + list.map(s => `<option value="${escapeHTML(s)}">${escapeHTML(s)}</option>`).join('') + '<option value="__NEW__">+ Add New Supplier...</option>';
         if (selectedValue && list.includes(selectedValue)) {
           modalEl.value = selectedValue;
         } else if (list.length) {
-          modalEl.value = list[0];
+          modalEl.value = '';
         }
         const newSupplier = byId('f-supplier-new');
         const addingSupplier = modalEl.value === '__NEW__';
@@ -939,7 +956,11 @@
         document.getElementById('f-ypo').value = item ? item.ypo : '';
         document.getElementById('f-focus').value = item ? item.focus : '';
         populateSupplierDropdowns(item ? item.supplier : null);
-        document.getElementById('f-origin').value = item ? (item.origin || SUPPLIER_ORIGIN[item.supplier] || 'CN') : (SUPPLIER_ORIGIN[document.getElementById('f-supplier').value] || 'CN');
+        const origin = byId('f-origin');
+        const savedOrigin = item?.origin || '';
+        // Never guess a country from a supplier name or from this import.
+        origin.value = savedOrigin && ![...origin.options].some(option => option.value === savedOrigin)
+          ? 'OTHER' : (savedOrigin || knownSupplierOrigin(byId('f-supplier').value));
         byId('f-ready-date').value = item?.readyDate || '';
         document.getElementById('f-payment').value = item ? item.payment : 'L/C 60 Days';
         document.getElementById('f-mode').value = item ? item.mode : 'SEA';
@@ -1164,10 +1185,8 @@
         } else {
           newInp.classList.add('hidden');
           newInp.required = false;
-          if (SUPPLIER_ORIGIN[e.target.value]) {
-            document.getElementById('f-origin').value = SUPPLIER_ORIGIN[e.target.value];
-          }
         }
+        byId('f-origin').value = knownSupplierOrigin(e.target.value);
       });
 
       byId('orders-tbody').addEventListener('change', async event => {
@@ -1214,7 +1233,8 @@
           ypo: document.getElementById('f-ypo').value.trim(),
           focus: document.getElementById('f-focus').value.trim(),
           supplier: document.getElementById('f-supplier').value === '__NEW__' ? document.getElementById('f-supplier-new').value.trim() : document.getElementById('f-supplier').value.trim(),
-          origin: document.getElementById('f-origin').value,
+          origin: byId('f-origin').value === 'OTHER' && previous?.origin &&
+            ![...byId('f-origin').options].some(o => o.value === previous.origin) ? previous.origin : byId('f-origin').value,
           payment: document.getElementById('f-payment').value,
           readyDate: byId('f-ready-date').value,
           mode: document.getElementById('f-mode').value,
