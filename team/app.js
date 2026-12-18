@@ -493,11 +493,11 @@
           }
           ids.add(order.id);
           const clean = {};
-          const fields = ['id', 'ypo', 'focus', 'supplier', 'origin', 'payment', 'mode', 'etd', 'baseEta', 'eta', 'inHouse', 'exemption', 'carrier', 'buyer', 'status', 'paid', 'followUpOwner', 'nextAction'];
+          const fields = ['id', 'ypo', 'focus', 'supplier', 'readyDate', 'origin', 'payment', 'mode', 'etd', 'baseEta', 'eta', 'inHouse', 'exemption', 'carrier', 'buyer', 'status', 'paid', 'followUpOwner', 'nextAction'];
           for (const name of fields) {
             if (!Object.hasOwn(order, name)) continue;
             if (typeof order[name] !== 'string') throw new Error('Invalid text field');
-            clean[name] = order[name];
+            clean[name] = name === 'readyDate' ? importDate(order[name]) : order[name];
           }
           for (const name of ['usd', 'delayDays']) {
             if (!Object.hasOwn(order, name)) continue;
@@ -652,7 +652,7 @@
               </td>
               <td class="py-2 px-1 text-slate-800 text-[11px] font-medium max-w-[110px] leading-tight">${escapeHTML(o.supplier)}</td>
               <td class="py-2 px-1 whitespace-nowrap">
-                <div class="text-[11px] font-medium text-slate-800">${escapeHTML(o.buyer || '—')}</div>
+                <input type="date" aria-label="Ready Date for ${escapeHTML(o.ypo)}" data-action="ready-date" data-id="${escapeHTML(o.id)}" value="${escapeHTML(o.readyDate)}" max="9999-12-31" class="w-[126px] px-1 py-1 text-[11px] text-slate-700 border border-slate-200 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-blue-500" />
               </td>
               <td class="py-2 px-1 whitespace-nowrap">
                 <select data-action="payment-mode" data-id="${escapeHTML(o.id)}" title="${o.paid === 'Paid' ? 'OK (Paid)' : 'Unpaid'} — change in Edit" class="text-[11px] font-semibold px-1 py-1 rounded-md border ${payColor} max-w-[108px] focus:outline-none focus:ring-2 focus:ring-blue-500">
@@ -662,6 +662,9 @@
                   <option value="DP at Sight" ${o.payment === 'DP at Sight' ? 'selected' : ''}>DP at Sight</option>
                   <option value="Net 45 Days" ${o.payment === 'Net 45 Days' ? 'selected' : ''}>Net 45 Days</option>
                 </select>
+              </td>
+              <td class="py-2 px-1 whitespace-nowrap">
+                <div class="text-[11px] font-medium text-slate-800">${escapeHTML(o.buyer || '—')}</div>
               </td>
               <td class="py-2 px-1 whitespace-nowrap">
                 <select data-action="ship-mode" data-id="${escapeHTML(o.id)}" class="text-[11px] font-semibold px-1 py-1 rounded-md border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
@@ -753,6 +756,7 @@
         document.getElementById('f-focus').value = item ? item.focus : '';
         populateSupplierDropdowns(item ? item.supplier : null);
         document.getElementById('f-origin').value = item ? (item.origin || SUPPLIER_ORIGIN[item.supplier] || 'CN') : (SUPPLIER_ORIGIN[document.getElementById('f-supplier').value] || 'CN');
+        byId('f-ready-date').value = item?.readyDate || '';
         document.getElementById('f-payment').value = item ? item.payment : 'L/C 60 Days';
         document.getElementById('f-mode').value = item ? item.mode : 'SEA';
         populateModalCarrier(item ? item.mode : 'SEA', item ? item.carrier : 'MSC');
@@ -778,8 +782,9 @@
           'YPO Ref': o.ypo,
           'FOCUS Ref': o.focus,
           'Supplier': o.supplier,
-          'Origin': o.origin || SUPPLIER_ORIGIN[o.supplier] || 'CN',
+          'Ready Date': o.readyDate || '',
           'Mode of Payment': o.payment,
+          'Origin': o.origin || SUPPLIER_ORIGIN[o.supplier] || 'CN',
           'Mode': o.mode,
           'ETD': o.etd || '',
           'ETA': o.eta || '',
@@ -865,6 +870,7 @@
               ypo: String(r['YPO Ref'] || r['YPO'] || r['PO'] || '').trim(),
               focus: String(r['FOCUS Ref'] || r['FOCUS'] || '').trim(),
               supplier: String(r['Supplier'] || '').trim(),
+              readyDate: importDate(r['Ready Date'], date1904),
               origin: String(r['Origin'] || 'CN').trim().toUpperCase(),
               payment: String(r['Mode of Payment'] || r['Payment'] || 'L/C 60 Days').trim(),
               mode: String(r['Mode'] || 'SEA').trim().slice(0, 3).toUpperCase(),
@@ -990,7 +996,10 @@
         const action = input.dataset.action;
         const simple = {focus: 'focus', etd: 'etd', inhouse: 'inHouse', status: 'status',
           'payment-mode': 'payment', carrier: 'carrier'};
-        if (Object.hasOwn(simple, action)) order[simple[action]] = value.trim();
+        if (action === 'ready-date') {
+          try { order.readyDate = importDate(value); }
+          catch { input.value = original.readyDate || ''; showToast('Enter a valid Ready Date'); return; }
+        } else if (Object.hasOwn(simple, action)) order[simple[action]] = value.trim();
         else if (action === 'eta') {
           order.eta = value;
           order.baseEta = addDays(value, -(Number(order.delayDays) || 0));
@@ -1023,6 +1032,7 @@
           supplier: document.getElementById('f-supplier').value === '__NEW__' ? document.getElementById('f-supplier-new').value.trim() : document.getElementById('f-supplier').value.trim(),
           origin: document.getElementById('f-origin').value,
           payment: document.getElementById('f-payment').value,
+          readyDate: byId('f-ready-date').value,
           mode: document.getElementById('f-mode').value,
           etd: document.getElementById('f-etd').value,
           delayDays: (EXEMPTION_RULES[document.getElementById('f-exemption').value] || EXEMPTION_RULES['No Delay']).defaultDays,

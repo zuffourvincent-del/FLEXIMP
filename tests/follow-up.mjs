@@ -50,5 +50,21 @@ try {
   assert.equal(events[2].actor_email,'editor@flexknit.com');
   await role(null);
   await assert.rejects(db.query("select public.fleximp_order_history('one')"),{code:'42501'});
+  await db.exec('reset role');
+  await db.exec(await file('../supabase/migrations/202612180001_fleximp_ready_date.sql'));
+  await role(user);
+  assert.equal((await state()).revision,4);
+  assert.equal(Object.hasOwn((await state()).orders[0],'readyDate'),false);
+  const dated = {...oldClient,readyDate:'2028-02-29'};
+  assert.equal((await save(4,[dated])).orders[0].readyDate,'2028-02-29');
+  assert.equal((await save(5,[oldClient])).orders[0].readyDate,'2028-02-29');
+  await assert.rejects(save(6,[{...dated,readyDate:'2027-02-29'}]),{code:'22023'});
+  await assert.rejects(save(6,[{...dated,readyDate:'29/02/28'}]),{code:'22023'});
+  await assert.rejects(save(5,[dated]),{code:'40001'});
+  await role(viewer);
+  await assert.rejects(save(6,[dated]),{code:'42501'});
+  await role(user);
+  assert.equal((await save(6,[{...dated,readyDate:''}])).orders[0].readyDate,'');
+  console.log('PASS: Ready Date accepts valid dates, preserves old-client saves and clears explicitly.');
   console.log('PASS: migration preserves data, older tabs preserve follow-up, explicit clears work, validation and role/conflict checks hold, audit is exact.');
 } finally { await db.close(); }

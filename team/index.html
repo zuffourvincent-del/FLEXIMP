@@ -172,8 +172,9 @@
               <th class="py-2 px-1 whitespace-nowrap">YPO Ref</th>
               <th class="py-2 px-1 whitespace-nowrap">FOCUS Ref</th>
               <th class="py-2 px-1 whitespace-nowrap">Supplier</th>
-              <th class="py-2 px-1 whitespace-nowrap">Buyer Name</th>
+              <th scope="col" class="py-2 px-1 whitespace-nowrap">Ready Date</th>
               <th class="py-2 px-1 whitespace-nowrap">Mode of Payment</th>
+              <th class="py-2 px-1 whitespace-nowrap">Buyer Name</th>
               <th class="py-2 px-1 whitespace-nowrap">Mode</th>
               <th class="py-2 px-1 whitespace-nowrap">ETD</th>
               <th class="py-2 px-1 whitespace-nowrap">ETA</th>
@@ -219,6 +220,20 @@
             <input id="f-supplier-new" type="text" placeholder="Enter new supplier name..." class="hidden mt-2 w-full px-3 py-2 border border-blue-400 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
           </div>
           <div>
+            <label for="f-ready-date" class="block text-xs font-medium text-slate-700 mb-1">Ready Date</label>
+            <input id="f-ready-date" type="date" max="9999-12-31" class="w-full px-2.5 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-700 mb-1">Mode of Payment *</label>
+            <select id="f-payment" class="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="L/C 60 Days">L/C 60 Days</option>
+              <option value="L/C at Sight">L/C at Sight</option>
+              <option value="TT 30% Adv / 70% BL">TT 30% Adv / 70% BL</option>
+              <option value="DP at Sight">DP at Sight</option>
+              <option value="Net 45 Days">Net 45 Days</option>
+            </select>
+          </div>
+          <div>
             <label class="block text-xs font-medium text-slate-700 mb-1">Origin *</label>
             <select id="f-origin" class="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
               <option value="CN">CN (38d)</option>
@@ -230,17 +245,7 @@
           </div>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div>
-            <label class="block text-xs font-medium text-slate-700 mb-1">Mode of Payment *</label>
-            <select id="f-payment" class="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
-              <option value="L/C 60 Days">L/C 60 Days</option>
-              <option value="L/C at Sight">L/C at Sight</option>
-              <option value="TT 30% Adv / 70% BL">TT 30% Adv / 70% BL</option>
-              <option value="DP at Sight">DP at Sight</option>
-              <option value="Net 45 Days">Net 45 Days</option>
-            </select>
-          </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label class="block text-xs font-medium text-slate-700 mb-1">Mode of Shipment *</label>
             <select id="f-mode" class="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
@@ -390,6 +395,6 @@
   <script src="assets/lucide.js"></script>
   <script src="config.js?v=a8fb4c0d41e7"></script>
   <script src="cloud.js?v=a8fb4c0d41e7"></script>
-  <script src="app.js?v=a8fb4c0d41e7"></script>
+  <script src="app.js?v=20261218-ready-date"></script>
 </body>
 </html>

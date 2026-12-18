@@ -22,7 +22,7 @@ const err = code => ({data:null, error:{code}});
   };
   try {
     const unconfigured = await mobile();
-    await unconfigured.route('**/config.js', route=>route.fulfill({contentType:'application/javascript',body:'window.FLEXIMP_CONFIG={};'}));
+    await unconfigured.route(url => url.pathname.endsWith('/config.js'), route=>route.fulfill({contentType:'application/javascript',body:'window.FLEXIMP_CONFIG={};'}));
     await unconfigured.goto(base);
     assert.match(await unconfigured.locator('#session-message').innerText(),/not connected/);
     assert.equal(await unconfigured.locator('#workspace').isVisible(),false);
@@ -55,8 +55,8 @@ const err = code => ({data:null, error:{code}});
         }
         return err('42501');
       });
-      await page.route('**/config.js',route=>route.fulfill({contentType:'application/javascript',body:'window.FLEXIMP_CONFIG={teamAdditions:'+upgrades+'};'}));
-      await page.route('**/cloud.js',route=>route.fulfill({contentType:'application/javascript',body:`
+      await page.route(url => url.pathname.endsWith('/config.js'),route=>route.fulfill({contentType:'application/javascript',body:'window.FLEXIMP_CONFIG={teamAdditions:'+upgrades+'};'}));
+      await page.route(url => url.pathname.endsWith('/cloud.js'),route=>route.fulfill({contentType:'application/javascript',body:`
         let callback;
         window.FLEXIMP_CLOUD = {
           onSession: cb => { callback=cb; setTimeout(()=>cb(null),0); },
@@ -108,6 +108,7 @@ const err = code => ({data:null, error:{code}});
     await editor.locator('#f-ypo').fill('TEST-YPO-1');
     await editor.locator('#f-supplier-new').fill('Synthetic supply company');
     await editor.locator('#f-buyer').fill('Synthetic buyer');
+    await editor.locator('#f-ready-date').fill('2027-01-08');
     await editor.locator('#f-usd').fill('42');
     await editor.locator('#f-etd').fill('2020-01-01');
     await editor.locator('#f-eta').fill('2020-01-02');
@@ -116,6 +117,10 @@ const err = code => ({data:null, error:{code}});
     await editor.locator('#order-form [type=submit]').click();
     await editor.getByText('Synced · revision 1').waitFor();
     assert.equal(orders[0].ypo,'TEST-YPO-1');
+    assert.equal(orders[0].readyDate,'2027-01-08');
+    assert.deepEqual((await editor.locator('thead th').allTextContents()).slice(2,6),['Supplier','Ready Date','Mode of Payment','Buyer Name']);
+    assert.deepEqual(await editor.locator('#orders-tbody tr').first().locator('td').nth(3).locator('input').getAttribute('aria-label'),'Ready Date for TEST-YPO-1');
+    assert.equal(await editor.locator('#orders-tbody tr').first().locator('td').nth(4).locator('[data-action=payment-mode]').count(),1);
     await viewer.locator('#refresh-orders').click();
     await viewer.getByText('TEST-YPO-1',{exact:true}).waitFor();
     assert.equal(orders[0].followUpOwner,'Pilot owner');
@@ -136,6 +141,8 @@ const err = code => ({data:null, error:{code}});
     await viewer.locator('#history-dialog').press('Escape');
     assert.equal(await viewer.locator('#history-list li').count(),0);
     assert.equal(await viewer.locator('button[data-action=edit]').isDisabled(),true);
+    assert.equal(await viewer.getByLabel('Ready Date for TEST-YPO-1').inputValue(),'2027-01-08');
+    assert.equal(await viewer.getByLabel('Ready Date for TEST-YPO-1').isDisabled(),true);
     assert.equal(await editor.locator('button[data-action=delete]').isVisible(),false);
     console.log('PASS: sign-in UI, unassigned user, three roles, creating and reading across browser sessions.');
     await editor.locator('button[data-action=edit]').click();
@@ -196,13 +203,20 @@ const err = code => ({data:null, error:{code}});
     await migrator.getByText('LEGACY-TEST',{exact:true}).waitFor();
     assert.deepEqual(orders,legacy);
     assert.deepEqual(await migrator.evaluate(()=>JSON.parse(localStorage.getItem('flexknit_simple_orders_v9'))),legacy);
-    const csv = 'YPO Ref,Supplier,ETD,ETA,Mode,Invoice Value (USD),Follow-up Owner,Next Action\nSHEET-TEST,Synthetic supplier,01/12/26,2026-12-05,SEA,42.50,Test owner,Check date\n';
+    const csv = 'YPO Ref,Supplier,ETD,ETA,Ready Date,Mode,Invoice Value (USD),Follow-up Owner,Next Action\nSHEET-TEST,Synthetic supplier,01/12/26,2026-12-05,29/11/26,SEA,42.50,Test owner,Check date\n';
     await migrator.locator('#input-import-file').setInputFiles({name:'test.csv',mimeType:'text/csv',buffer:Buffer.from(csv)});
     await migrator.getByText('SHEET-TEST',{exact:true}).waitFor();
     assert.equal(orders.find(x=>x.ypo==='SHEET-TEST').etd,'2026-12-01');
     assert.equal(orders.find(x=>x.ypo==='SHEET-TEST').usd,42.5);
     assert.equal(orders.find(x=>x.ypo==='SHEET-TEST').followUpOwner,'Test owner');
     assert.equal(orders.find(x=>x.ypo==='SHEET-TEST').nextAction,'Check date');
+    assert.equal(orders.find(x=>x.ypo==='SHEET-TEST').readyDate,'2026-11-29');
+    await migrator.getByLabel('Ready Date for SHEET-TEST').fill('2026-11-30');
+    await migrator.getByText('Synced · revision 3').waitFor();
+    assert.equal(orders.find(x=>x.ypo==='SHEET-TEST').readyDate,'2026-11-30');
+    await migrator.getByLabel('Ready Date for SHEET-TEST').fill('');
+    await migrator.getByText('Synced · revision 4').waitFor();
+    assert.equal(orders.find(x=>x.ypo==='SHEET-TEST').readyDate,'');
     assert.deepEqual(errors,[]);
     console.log('PASS: confirmed migration preserves old browser data, and CSV order dates and cents survive import.');
   } finally { await browser.close(); }
