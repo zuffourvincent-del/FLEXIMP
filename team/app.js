@@ -17,6 +17,17 @@
         COU: ['DHL', 'FedEx', 'UPS', 'TNT']
       };
       const cloud = window.FLEXIMP_CLOUD;
+      // GoTrue keeps the verified work address; routine sign-in takes only a username.
+      const usernameMatch = /^(accord:)?([a-z0-9][a-z0-9._-]{0,63})$/;
+      function emailForUsername(input) {
+        const match = input.trim().toLowerCase().match(usernameMatch);
+        return match ? match[2] + (match[1] ? '@accord-knits.com' : '@flexknit.com') : null;
+      }
+      function usernameForEmail(email) {
+        if (email.endsWith('@flexknit.com')) return email.slice(0,-13);
+        if (email.endsWith('@accord-knits.com')) return 'accord:' + email.slice(0,-17);
+        return '';
+      }
       // The live team UI must remain compatible with the original database until the
       // separately approved SQL / Edge Function rollout succeeds.
       const teamAdditions = window.FLEXIMP_CONFIG?.teamAdditions === true;
@@ -117,7 +128,8 @@
         byId('sign-in-screen').classList.remove('hidden');
         byId('sign-in-form').classList.toggle('hidden', Boolean(activeUser));
         byId('login-password').value = '';
-        byId('login-help').open = false;
+        byId('staff-form').reset();
+        byId('staff-message').textContent = '';
         if (byId('password-dialog').open) byId('password-dialog').close();
         byId('password-form').reset();
         clearActivity();
@@ -211,7 +223,8 @@
             const row = document.createElement('li');
             row.className = 'flex flex-wrap items-center justify-between gap-2 py-2';
             const label = document.createElement('span');
-            label.textContent = member.email + ' · ' + member.role + (member.self ? ' (you)' : '');
+            label.textContent = member.email + ' · ' + member.role + (member.self ? ' (you)' : '') +
+              (usernameForEmail(member.email) ? ' · username: ' + usernameForEmail(member.email) : '');
             row.append(label);
             if (!member.self) {
               const button = document.createElement('button');
@@ -459,7 +472,6 @@
 
       function startCloud() {
         const message = byId('session-message');
-        byId('send-link').disabled = !cloud;
         byId('password-sign-in').disabled = !cloud;
         if (!cloud) {
           message.textContent = 'Cloud setup is not connected. Ask your administrator to finish configuring FLEXIMP.';
@@ -471,35 +483,24 @@
           activeUser = id;
           pullInProgress = false;
           saving = false;
-          lockWorkspace(id ? 'Checking your team access…' : 'Use your approved work account to sign in.');
+          lockWorkspace(id ? 'Checking your team access…' : 'Use your FLEXIMP username to sign in.');
           if (id) void pullOrders(true);
         });
         byId('sign-in-form').addEventListener('submit', async event => {
           event.preventDefault();
           const button = byId('password-sign-in');
           const password = byId('login-password');
+          const email = emailForUsername(byId('login-username').value);
+          if (!email) { message.textContent = 'Enter your FLEXIMP username, not your email address.'; return; }
           button.disabled = true;
           try {
-            const {error} = await cloud.passwordSignIn(byId('login-email').value.trim(),password.value);
+            const {error} = await cloud.passwordSignIn(email,password.value);
             if (error) throw error;
           } catch {
-            message.textContent = 'Could not sign in. Check your email and password and try again.';
+            message.textContent = 'Could not sign in. Check your username and password and try again.';
           } finally {
             password.value = '';
             button.disabled = false;
-          }
-        });
-        byId('send-link').addEventListener('click', async () => {
-          if (!byId('login-email').reportValidity()) return;
-          const button = byId('send-link');
-          button.disabled = true;
-          try {
-            await cloud.signIn(byId('login-email').value.trim());
-          } catch {
-            // Keep the response the same for invited and unknown addresses.
-          } finally {
-            button.disabled = false;
-            message.textContent = 'If this email is invited, a sign-in link will arrive. Check spam or contact your administrator if it does not.';
           }
         });
         const passwordDialog = byId('password-dialog');
@@ -565,8 +566,55 @@
           void loadTeam();
           if (teamAdditions) void loadInvitations();
         });
+        byId('staff-action').addEventListener('change', () =>
+          byId('staff-role-row').classList.toggle('hidden', byId('staff-action').value === 'reset'));
+        byId('staff-form').addEventListener('submit', async event => {
+          event.preventDefault();
+          if (!isAdmin()) return;
+          const action = byId('staff-action').value;
+          const email = byId('staff-email').value.trim().toLowerCase();
+          const password = byId('staff-password');
+          const role = byId('staff-role').value;
+          const username = usernameForEmail(email);
+          const msg = byId('staff-message'), button = byId('save-staff');
+          if (!username || emailForUsername(username) !== email) {
+            msg.textContent = 'Use a verified @flexknit.com or @accord-knits.com work address with a supported username.';
+            return;
+          }
+          if (new TextEncoder().encode(password.value).length > 72) {
+            msg.textContent = 'This password is too long. Choose 12–72 characters using standard letters, digits or symbols.';
+            return;
+          }
+          if (!window.confirm((action === 'create' ? 'Create access for ' : 'Replace the staff password for ') + email + '? No email will be sent.')) return;
+          const ticket = epoch;
+          button.disabled = true;
+          try {
+            const {data,error} = await cloud.staffAccount({action,email,password:password.value,role});
+            if (ticket !== epoch || !isAdmin() || !byId('team-dialog').open) return;
+            if (error) throw error;
+            const messages = {
+              exists:'This account already exists. Use Reset staff password if they already have a FLEXIMP role, or assign a role under Existing access.',
+              role_pending:'The account was made, but the role was not confirmed. Check Existing access before retrying.',
+              not_staff:'Only current Editors and Viewers can be reset here. Admins must use their own password settings or project-owner recovery.',
+              invalid:'Check the work email, role and password rules.',
+              failed:'Supabase could not complete the change. Check the account before retrying.'
+            };
+            msg.textContent = data?.ok ? 'Saved. Username: ' + username + '. No email sent.' :
+              messages[data?.code] || messages.failed;
+            if (data?.ok) void loadTeam();
+          } catch {
+            if (ticket === epoch && isAdmin()) msg.textContent = 'Save was not confirmed. Check the member list before retrying.';
+          } finally {
+            password.value = '';
+            button.disabled = false;
+          }
+        });
         byId('close-team').addEventListener('click', () => byId('team-dialog').close());
-        byId('team-dialog').addEventListener('close', clearInvitations);
+        byId('team-dialog').addEventListener('close', () => {
+          clearInvitations();
+          byId('staff-password').value = '';
+          byId('staff-message').textContent = '';
+        });
         byId('invite-form').addEventListener('submit', sendInvitation);
         byId('team-form').addEventListener('submit', async event => {
           event.preventDefault();

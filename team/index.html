@@ -30,18 +30,14 @@
   <div class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
     <p class="text-sm font-semibold text-blue-700">Flexknit · Team access</p>
     <h1 class="mt-2 text-2xl font-bold">Yarn Import Tracker</h1>
-    <p class="mt-2 text-sm text-slate-600">Sign in with your approved work email and password.</p>
+    <p class="mt-2 text-sm text-slate-600">Sign in with your FLEXIMP username and password. No email link needed.</p>
     <form id="sign-in-form" class="mt-6 space-y-4">
-      <label for="login-email" class="block text-sm font-medium">Work email</label>
-      <input id="login-email" type="email" required autocomplete="email" placeholder="name@company.com" class="w-full rounded-lg border border-slate-300 px-3 py-2">
+      <label for="login-username" class="block text-sm font-medium">Username</label>
+      <input id="login-username" type="text" required maxlength="71" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="e.g. vincent" class="w-full rounded-lg border border-slate-300 px-3 py-2">
       <label for="login-password" class="block text-sm font-medium">Password</label>
       <input id="login-password" type="password" required autocomplete="current-password" class="w-full rounded-lg border border-slate-300 px-3 py-2">
       <button id="password-sign-in" type="submit" class="w-full rounded-lg bg-blue-700 px-4 py-2.5 font-semibold text-white disabled:opacity-50">Sign in</button>
-      <details id="login-help" class="text-sm">
-        <summary class="cursor-pointer font-semibold text-blue-700">Need to set or reset your password?</summary>
-        <p class="my-2 text-slate-600">Enter your work email above. Use the sign-in link, then choose Set password. If email delivery is unavailable, contact your administrator.</p>
-        <button id="send-link" type="button" class="font-semibold text-blue-700 underline">Email me a sign-in link</button>
-      </details>
+      <p class="text-sm text-slate-600">Need a password? Ask your FLEXIMP administrator.</p>
     </form>
     <p id="session-message" role="status" class="mt-4 text-sm text-slate-700">Checking configuration…</p>
     <button id="sign-out-gate" type="button" class="hidden mt-4 text-sm font-semibold text-blue-700 underline">Use another account</button>
@@ -355,8 +351,8 @@
     </div>
     <button id="open-activity" type="button" class="mb-3 rounded border border-slate-300 px-3 py-2 text-sm font-semibold">Order activity log</button>
     <p data-team-legacy class="text-sm text-slate-600">Invite new users in Supabase Authentication first, then assign their role here.</p>
-    <section data-team-addition hidden>
-    <h3 class="font-semibold">Invite someone</h3>
+    <details data-team-addition hidden class="my-3">
+    <summary class="cursor-pointer font-semibold">Previous email invitation tools</summary>
     <p class="text-sm text-slate-600">Use an @flexknit.com or @accord-knits.com address. Only invited users can join.</p>
     <form id="invite-form" class="my-3 space-y-3">
       <label for="invite-email" class="block text-sm font-medium">Email to invite</label>
@@ -370,7 +366,26 @@
     </form>
     <h3 class="font-semibold">Invitation status</h3>
     <ul id="invite-list" class="my-3 max-h-48 divide-y overflow-auto text-sm work-wrap"></ul>
-    </section>
+    </details>
+    <details class="my-3 border-t pt-3">
+      <summary class="cursor-pointer font-semibold">Create or reset a staff account</summary>
+      <p class="my-2 text-sm text-slate-600">No email is sent. Use a verified work address. Flexknit usernames are the part before @. Accord Knits usernames start with accord:.</p>
+      <form id="staff-form" autocomplete="off" class="my-3 space-y-3">
+        <label for="staff-action" class="block text-sm font-medium">Action</label>
+        <select id="staff-action" class="w-full rounded border border-slate-300 px-3 py-2"><option value="create">Create account</option><option value="reset">Reset staff password</option></select>
+        <label for="staff-email" class="block text-sm font-medium">Verified work email</label>
+        <input id="staff-email" type="email" required maxlength="128" class="w-full rounded border border-slate-300 px-3 py-2">
+        <div id="staff-role-row">
+          <label for="staff-role" class="block text-sm font-medium">Role for new account</label>
+          <select id="staff-role" class="w-full rounded border border-slate-300 px-3 py-2"><option value="viewer">Viewer</option><option value="editor">Editor</option></select>
+        </div>
+        <label for="staff-password" class="block text-sm font-medium">Initial or replacement password</label>
+        <input id="staff-password" type="password" minlength="12" maxlength="72" autocomplete="new-password" required class="w-full rounded border border-slate-300 px-3 py-2">
+        <p class="text-sm text-slate-600">Use a unique password; give it to the verified staff member through your approved secure channel. Ask them to change it after signing in.</p>
+        <button id="save-staff" type="submit" class="rounded bg-blue-700 px-3 py-2 text-sm font-semibold text-white">Save staff account</button>
+        <p id="staff-message" role="status" class="text-sm"></p>
+      </form>
+    </details>
     <h3 class="border-t pt-3 font-semibold">Existing access</h3>
     <p class="text-sm text-slate-600">Change or revoke roles for existing members.</p>
     <ul id="team-list" class="my-3 max-h-48 divide-y overflow-auto text-sm"></ul>
@@ -434,7 +449,7 @@
   <script src="assets/xlsx.js"></script>
   <script src="assets/lucide.js"></script>
   <script src="config.js?v=a8fb4c0d41e7"></script>
-  <script src="cloud.js?v=20261218-password"></script>
-  <script src="app.js?v=20261218-admin"></script>
+  <script src="cloud.js?v=20261218-usernames"></script>
+  <script src="app.js?v=20261218-usernames"></script>
 </body>
 </html>

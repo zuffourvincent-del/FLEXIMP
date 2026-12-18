@@ -16,11 +16,8 @@
       // Avoid awaiting a second Supabase call inside its auth callback.
       setTimeout(() => callback(session?.user?.id || null), 0);
     }),
-    signIn: email => client.auth.signInWithOtp({email, options: {
-      shouldCreateUser: false,
-      emailRedirectTo: new URL('./', location.href).href
-    }}),
     passwordSignIn: (email, password) => client.auth.signInWithPassword({email,password}),
+    staffAccount: details => client.functions.invoke('fleximp-staff-account', {body:details}),
     setPassword: password => client.auth.updateUser({password}),
     activity: filters => client.rpc('fleximp_admin_activity', filters),
     signOut: () => client.auth.signOut({scope: 'local'}),

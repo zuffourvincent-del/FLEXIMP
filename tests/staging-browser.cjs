@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const {chromium} = require('playwright');
 const base = process.env.FLEXIMP_URL || 'http://127.0.0.1:8767/team/';
-const roles = new Map([['admin@example.test','admin'],['editor@example.test','editor'],['viewer@example.test','viewer']]);
+const roles = new Map([['admin@flexknit.com','admin'],['editor@flexknit.com','editor'],['viewer@flexknit.com','viewer']]);
 let revision = 0;
 let orders = [];
 const invitations = [];
@@ -41,11 +41,12 @@ const err = code => ({data:null, error:{code}});
           return ok({role,revision,orders});
         }
         if (op==='activity' && role==='admin') {
-          return ok(payload.p_action==='deleted' ? [{event_id:1,event_type:'deleted',ypo:'YPO-DELETED',occurred_at:'2026-12-01T10:00:00Z',actor_email:'admin@example.test',changes:{}}] :
-            [{event_id:2,event_type:'updated',ypo:'ADMIN-CHANGE',occurred_at:'2026-12-01T10:00:00Z',actor_email:'editor@example.test',changes:{readyDate:{old:'2027-01-07',new:'2027-01-08'}}}]);
+          return ok(payload.p_action==='deleted' ? [{event_id:1,event_type:'deleted',ypo:'YPO-DELETED',occurred_at:'2026-12-01T10:00:00Z',actor_email:'admin@flexknit.com',changes:{}}] :
+            [{event_id:2,event_type:'updated',ypo:'ADMIN-CHANGE',occurred_at:'2026-12-01T10:00:00Z',actor_email:'editor@flexknit.com',changes:{readyDate:{old:'2027-01-07',new:'2027-01-08'}}}]);
         }
+        if (op==='staff' && role==='admin') return ok({ok:true,code:payload.action});
         if (op==='password') return payload===14 ? ok({}) : err('400');
-        if (op==='history') return ok([{event_type:'updated', occurred_at:'2026-12-01T10:00:00Z', actor_email:'editor@example.test', changes:{paid:{old:'Pending',new:'Paid'}}}]);
+        if (op==='history') return ok([{event_type:'updated', occurred_at:'2026-12-01T10:00:00Z', actor_email:'editor@flexknit.com', changes:{paid:{old:'Pending',new:'Paid'}}}]);
         if (op==='invitations' && role==='admin') return ok({invitations,delivery_ready:true});
         if (op==='invite' && role==='admin') {
           const invitation = {...payload,status:'pending'};
@@ -66,6 +67,7 @@ const err = code => ({data:null, error:{code}});
         window.FLEXIMP_CLOUD = {
           onSession: cb => { callback=cb; setTimeout(()=>cb(null),0); },
           passwordSignIn: async (email,password) => { if (password !== 'synthetic-test-password') return {error:{code:'invalid_credentials'}}; setTimeout(()=>callback(email),25); return {error:null}; },
+          staffAccount: details => fixtureRPC('staff',details),
           setPassword: password => fixtureRPC('password',password.length),
           activity: filters => fixtureRPC('activity',filters),
           signIn: async email => { setTimeout(()=>callback(email),25); return {error:null}; },
@@ -79,15 +81,15 @@ const err = code => ({data:null, error:{code}});
           setMember: (email,role) => fixtureRPC('access',{email,role})
         };`}));
       await page.goto(base);
-      await page.locator('#login-email').fill(email);
+      await page.locator('#login-username').fill(email.split('@')[0]);
       await page.locator('#login-password').fill('synthetic-test-password');
       await page.locator('#password-sign-in').click();
       return page;
     };
-    const guest = await connect('unassigned@example.test');
+    const guest = await connect('unassigned@flexknit.com');
     await guest.getByText('This account has no FLEXIMP role.').waitFor();
     assert.equal(await guest.locator('#workspace').isVisible(),false);
-    const compatibility = await connect('admin@example.test', false);
+    const compatibility = await connect('admin@flexknit.com', false);
     await compatibility.locator('#workspace').waitFor();
     await compatibility.locator('#btn-add-import').click();
     assert.equal(await compatibility.locator('#f-follow-up-owner').isVisible(),false);
@@ -103,11 +105,11 @@ const err = code => ({data:null, error:{code}});
     assert.equal(await compatibility.locator('#invite-form').isVisible(),false);
     await compatibility.close();
     revision=0; orders=[];
-    const admin = await connect('admin@example.test');
+    const admin = await connect('admin@flexknit.com');
     await admin.locator('#workspace').waitFor();
-    const editor = await connect('editor@example.test');
+    const editor = await connect('editor@flexknit.com');
     await editor.locator('#workspace').waitFor();
-    const viewer = await connect('viewer@example.test');
+    const viewer = await connect('viewer@flexknit.com');
     await viewer.locator('#workspace').waitFor();
     assert.equal(await viewer.locator('#role-label').innerText(),'Viewer');
     assert.equal(await viewer.locator('#btn-add-import').isVisible(),false);
@@ -148,6 +150,7 @@ const err = code => ({data:null, error:{code}});
     await viewer.locator('button[data-action=history]').click();
     await viewer.getByText('Payment status: Unpaid → Paid',{exact:true}).waitFor();
     await viewer.locator('#history-dialog').press('Escape');
+    await viewer.locator('#history-list li').waitFor({state:'detached'});
     assert.equal(await viewer.locator('#history-list li').count(),0);
     assert.equal(await viewer.locator('button[data-action=edit]').isDisabled(),true);
     assert.equal(await viewer.getByLabel('Ready Date for TEST-YPO-1').inputValue(),'2027-01-08');
@@ -184,7 +187,15 @@ const err = code => ({data:null, error:{code}});
     await admin.getByText('Deleted · YPO-DELETED',{exact:true}).waitFor();
     await admin.locator('#activity-dialog').getByRole('button',{name:'Close'}).click();
     await admin.locator('#open-team').click();
-    await admin.getByText('viewer@example.test · viewer',{exact:true}).waitFor();
+    await admin.getByText('viewer@flexknit.com · viewer · username: viewer',{exact:true}).waitFor();
+    await admin.getByText('Create or reset a staff account',{exact:true}).click();
+    await admin.locator('#staff-email').fill('fixture@accord-knits.com');
+    await admin.locator('#staff-password').fill('synthetic-staff-password');
+    admin.once('dialog',d=>d.accept());
+    await admin.locator('#save-staff').click();
+    await admin.getByText('Saved. Username: accord:fixture. No email sent.',{exact:true}).waitFor();
+    assert.equal(await admin.locator('#staff-password').inputValue(),'');
+    await admin.getByText('Previous email invitation tools',{exact:true}).click();
     await admin.getByText('No invitations sent from FLEXIMP yet.').waitFor();
     await admin.locator('#invite-email').fill('outside@example.test');
     await admin.locator('#send-invite').click();
@@ -196,12 +207,12 @@ const err = code => ({data:null, error:{code}});
     await admin.locator('#send-invite').click();
     await admin.getByText('pilot@accord-knits.com · editor · Pending acceptance',{exact:true}).waitFor();
     assert.equal(invitations.length,1);
-    await admin.locator('#member-email').fill('viewer@example.test');
+    await admin.locator('#member-email').fill('viewer@flexknit.com');
     await admin.locator('#member-role').selectOption('editor');
     await admin.locator('#save-member').click();
-    await admin.getByText('viewer@example.test · editor',{exact:true}).waitFor();
+    await admin.getByText('viewer@flexknit.com · editor · username: viewer',{exact:true}).waitFor();
     await viewer.locator('#refresh-orders').click();
-    await viewer.getByText('Editor',{exact:true}).waitFor();
+    await viewer.locator('#role-label').filter({hasText:'Editor'}).waitFor();
     await viewer.locator('#sign-out').click();
     await viewer.locator('#sign-in-screen').waitFor();
     assert(!await viewer.locator('#orders-tbody').innerText());
@@ -209,7 +220,7 @@ const err = code => ({data:null, error:{code}});
     // A fresh, empty workspace may migrate old local records, but only after confirmation.
     revision = 0;
     orders = [];
-    const migrator = await connect('admin@example.test');
+    const migrator = await connect('admin@flexknit.com');
     await migrator.locator('#workspace').waitFor();
     const legacy = [{id:'legacy-1',ypo:'LEGACY-TEST',supplier:'Synthetic supplier',mode:'SEA',
       etd:'2026-12-01',eta:'2026-12-06',baseEta:'2026-12-01',delayDays:5,usd:9}];
