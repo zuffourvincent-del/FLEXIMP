@@ -20,6 +20,9 @@
       shouldCreateUser: false,
       emailRedirectTo: new URL('./', location.href).href
     }}),
+    passwordSignIn: (email, password) => client.auth.signInWithPassword({email,password}),
+    setPassword: password => client.auth.updateUser({password}),
+    activity: filters => client.rpc('fleximp_admin_activity', filters),
     signOut: () => client.auth.signOut({scope: 'local'}),
     load: () => client.rpc('fleximp_get_state'),
     save: (revision, orders) => client.rpc('fleximp_save_orders', {

@@ -65,6 +65,32 @@ try {
   await assert.rejects(save(6,[dated]),{code:'42501'});
   await role(user);
   assert.equal((await save(6,[{...dated,readyDate:''}])).orders[0].readyDate,'');
+  await db.exec('reset role');
+  await db.exec(await file('../supabase/migrations/202612180002_fleximp_admin_activity.sql'));
+  const admin = '00000000-0000-4000-8000-000000000113';
+  await db.exec(`insert into auth.users values ('${admin}','admin@flexknit.com');
+    insert into fleximp_private.members values ('${admin}','admin');`);
+  const activity = async (email=null, action=null,from=null,to=null,before=null) =>
+    (await db.query('select public.fleximp_admin_activity($1,$2,$3,$4,$5) as a',[email,action,from,to,before])).rows[0].a;
+  await role(user);
+  await assert.rejects(activity(),{code:'42501'});
+  await role(viewer);
+  await assert.rejects(activity(),{code:'42501'});
+  await role(null);
+  await assert.rejects(activity(),{code:'42501'});
+  await role(admin);
+  const added = {id:'new',ypo:'YPO-TEST-ADD',supplier:'Synthetic'};
+  await save(7,[{...dated,readyDate:''},added]);
+  await save(8,[{...dated,readyDate:''},{...added,readyDate:'2027-02-08'}]);
+  await save(9,[{...dated,readyDate:''}]);
+  const rows = await activity('ADMIN@flexknit.com');
+  assert.deepEqual(rows.map(e=>e.event_type),['deleted','updated','created']);
+  assert(rows.every(e=>e.ypo===added.ypo && e.actor_email==='admin@flexknit.com'));
+  assert.deepEqual(rows[1].changes.readyDate,{old:null,new:'2027-02-08'});
+  assert.deepEqual((await activity(null,'deleted')).map(e=>e.ypo),[added.ypo]);
+  assert.deepEqual((await activity('admin@flexknit.com',null,null,null,rows[0].event_id)).map(e=>e.event_type),['updated','created']);
+  await assert.rejects(activity(null,'invalid'),{code:'22023'});
+  console.log('PASS: admin audit records add/edit/delete, snapshots deleted YPOs, filters, and rejects non-admins.');
   console.log('PASS: Ready Date accepts valid dates, preserves old-client saves and clears explicitly.');
   console.log('PASS: migration preserves data, older tabs preserve follow-up, explicit clears work, validation and role/conflict checks hold, audit is exact.');
 } finally { await db.close(); }

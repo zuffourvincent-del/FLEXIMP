@@ -55,6 +55,10 @@
       function controls() {
         byId('role-label').textContent = cloudRole ? cloudRole[0].toUpperCase() + cloudRole.slice(1) : '';
         byId('open-team').classList.toggle('hidden', !isAdmin());
+        if (!isAdmin() && byId('activity-dialog').open) {
+          byId('activity-dialog').close();
+          clearActivity();
+        }
         byId('btn-restore').classList.toggle('hidden', !isAdmin());
         byId('btn-restore').disabled = !mayEdit();
         byId('btn-migrate').classList.toggle('hidden', !isAdmin() || cloudRevision !== 0 || orders.length !== 0);
@@ -112,6 +116,11 @@
         byId('workspace').classList.add('hidden');
         byId('sign-in-screen').classList.remove('hidden');
         byId('sign-in-form').classList.toggle('hidden', Boolean(activeUser));
+        byId('login-password').value = '';
+        byId('login-help').open = false;
+        if (byId('password-dialog').open) byId('password-dialog').close();
+        byId('password-form').reset();
+        clearActivity();
         byId('sign-out-gate').classList.toggle('hidden', !activeUser);
         byId('session-message').textContent = message;
       }
@@ -226,7 +235,10 @@
       const historyLabels = {
         etd: 'Departure date', baseEta: 'Original arrival date', eta: 'Arrival date', inHouse: 'In-house date',
         exemption: 'Delay reason', delayDays: 'Delay days', status: 'Shipment status',
-        paid: 'Payment status', followUpOwner: 'Follow-up owner', nextAction: 'Next action'
+        paid: 'Payment status', followUpOwner: 'Follow-up owner', nextAction: 'Next action',
+        ypo: 'YPO reference', focus: 'FOCUS reference', supplier: 'Supplier', origin: 'Origin',
+        payment: 'Mode of payment', mode: 'Shipment mode', readyDate: 'Ready date',
+        carrier: 'Carrier', buyer: 'Buyer', usd: 'Invoice value (USD)'
       };
       function clearHistory() {
         historyRequest += 1;
@@ -241,7 +253,7 @@
       });
       const historyValue = (field, value) => {
         if (value == null || value === '') return 'Not set';
-        if (['etd','baseEta','eta','inHouse'].includes(field) && /^\d{4}-\d{2}-\d{2}$/.test(value)) return formatDDMMYY(value);
+        if (['readyDate','etd','baseEta','eta','inHouse'].includes(field) && /^\d{4}-\d{2}-\d{2}$/.test(value)) return formatDDMMYY(value);
         if (field === 'paid' && value === 'Pending') return 'Unpaid';
         return ['string','number','boolean'].includes(typeof value) ? String(value) : 'Not set';
       };
@@ -376,9 +388,79 @@
         }
       }
 
+      let activityRequest = 0, activityCursor = null, activityFilters = null;
+      function clearActivity() {
+        activityRequest += 1;
+        activityCursor = null;
+        activityFilters = null;
+        byId('activity-form').reset();
+        byId('activity-list').replaceChildren();
+        byId('activity-message').textContent = '';
+        byId('activity-more').classList.add('hidden');
+      }
+      async function loadActivity(append = false) {
+        if (!isAdmin() || (append && !activityCursor)) return;
+        const dialog = byId('activity-dialog'), list = byId('activity-list');
+        const message = byId('activity-message'), more = byId('activity-more');
+        const request = ++activityRequest;
+        const ticket = epoch;
+        const current = () => request === activityRequest && ticket === epoch && isAdmin() && dialog.open;
+        if (!append) {
+          activityFilters = {
+            p_email: byId('activity-email').value.trim() || null,
+            p_action: byId('activity-action').value || null,
+            p_from: byId('activity-from').value || null,
+            p_to: byId('activity-to').value || null
+          };
+          activityCursor = null;
+          list.replaceChildren();
+        }
+        more.classList.add('hidden');
+        if (activityFilters.p_from && activityFilters.p_to && activityFilters.p_from > activityFilters.p_to) {
+          message.textContent = 'The start date must be on or before the end date.';
+          return;
+        }
+        message.textContent = 'Loading activity…';
+        try {
+          const {data, error} = await cloud.activity({...activityFilters, p_before:activityCursor});
+          if (!current()) return;
+          if (error || !Array.isArray(data)) throw error || Error('Invalid response');
+          const eventLabels = {created:'Added',updated:'Edited',deleted:'Deleted'};
+          for (const event of data.slice(0,50)) {
+            const li = document.createElement('li');
+            li.className = 'py-2';
+            const title = document.createElement('p');
+            title.className = 'font-semibold';
+            title.textContent = (eventLabels[event.event_type] || 'Changed') + ' · ' + (event.ypo || 'Order ID ' + event.order_id);
+            const meta = document.createElement('p');
+            meta.textContent = (event.actor_email || 'Unknown user') + ' · ' +
+              new Date(event.occurred_at).toLocaleString('en-GB', {timeZone:'Indian/Antananarivo', dateStyle:'medium', timeStyle:'short'});
+            li.append(title,meta);
+            if (event.event_type === 'updated') {
+              for (const [key, change] of Object.entries(event.changes || {})) {
+                if (!Object.hasOwn(historyLabels,key) || !change || typeof change !== 'object') continue;
+                const detail = document.createElement('p');
+                detail.textContent = historyLabels[key] + ': ' + historyValue(key,change.old) + ' → ' + historyValue(key,change.new);
+                li.append(detail);
+              }
+            }
+            list.append(li);
+          }
+          activityCursor = data.length > 50 ? data[49].event_id : null;
+          more.classList.toggle('hidden', !activityCursor);
+          message.textContent = list.children.length ? 'Latest first · Madagascar time' : 'No recorded activity matches these filters.';
+        } catch {
+          if (current()) {
+            message.textContent = 'Activity could not be loaded. Try again.';
+            more.classList.toggle('hidden', !activityCursor);
+          }
+        }
+      }
+
       function startCloud() {
         const message = byId('session-message');
         byId('send-link').disabled = !cloud;
+        byId('password-sign-in').disabled = !cloud;
         if (!cloud) {
           message.textContent = 'Cloud setup is not connected. Ask your administrator to finish configuring FLEXIMP.';
           return;
@@ -389,11 +471,26 @@
           activeUser = id;
           pullInProgress = false;
           saving = false;
-          lockWorkspace(id ? 'Checking your team access…' : 'Use your invited work email to sign in.');
+          lockWorkspace(id ? 'Checking your team access…' : 'Use your approved work account to sign in.');
           if (id) void pullOrders(true);
         });
         byId('sign-in-form').addEventListener('submit', async event => {
           event.preventDefault();
+          const button = byId('password-sign-in');
+          const password = byId('login-password');
+          button.disabled = true;
+          try {
+            const {error} = await cloud.passwordSignIn(byId('login-email').value.trim(),password.value);
+            if (error) throw error;
+          } catch {
+            message.textContent = 'Could not sign in. Check your email and password and try again.';
+          } finally {
+            password.value = '';
+            button.disabled = false;
+          }
+        });
+        byId('send-link').addEventListener('click', async () => {
+          if (!byId('login-email').reportValidity()) return;
           const button = byId('send-link');
           button.disabled = true;
           try {
@@ -405,6 +502,45 @@
             message.textContent = 'If this email is invited, a sign-in link will arrive. Check spam or contact your administrator if it does not.';
           }
         });
+        const passwordDialog = byId('password-dialog');
+        byId('open-password').addEventListener('click', () => {
+          if (!cloudRole) return;
+          byId('password-message').textContent = '';
+          byId('password-form').reset();
+          passwordDialog.showModal();
+        });
+        passwordDialog.addEventListener('close', () => byId('password-form').reset());
+        byId('password-form').addEventListener('submit', async e => {
+          e.preventDefault();
+          if (!cloudRole) return;
+          const next = byId('new-password'), confirm = byId('confirm-password');
+          const msg = byId('password-message'), button = byId('save-password');
+          if (next.value !== confirm.value) { msg.textContent = 'The passwords do not match.'; return; }
+          const ticket = epoch;
+          button.disabled = true;
+          try {
+            const {error} = await cloud.setPassword(next.value);
+            if (error) throw error;
+            if (ticket === epoch && passwordDialog.open) msg.textContent = 'Password saved. You can use it the next time you sign in.';
+          } catch {
+            if (ticket === epoch && passwordDialog.open) msg.textContent = 'Could not set the password. Sign in again and choose a strong, unique password.';
+          } finally {
+            next.value = confirm.value = '';
+            button.disabled = false;
+          }
+        });
+        byId('open-activity').addEventListener('click', () => {
+          if (!isAdmin()) return;
+          byId('team-dialog').close();
+          clearActivity();
+          byId('activity-dialog').showModal();
+          void loadActivity();
+        });
+        byId('activity-dialog').addEventListener('close',()=>{
+          if (!byId('activity-dialog').open) clearActivity();
+        });
+        byId('activity-form').addEventListener('submit', e => {e.preventDefault(); void loadActivity();});
+        byId('activity-more').addEventListener('click', () => void loadActivity(true));
         async function signOut() {
           activeUser = null;
           epoch += 1;

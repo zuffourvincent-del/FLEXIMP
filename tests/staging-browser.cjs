@@ -40,6 +40,11 @@ const err = code => ({data:null, error:{code}});
           revision+=1;
           return ok({role,revision,orders});
         }
+        if (op==='activity' && role==='admin') {
+          return ok(payload.p_action==='deleted' ? [{event_id:1,event_type:'deleted',ypo:'YPO-DELETED',occurred_at:'2026-12-01T10:00:00Z',actor_email:'admin@example.test',changes:{}}] :
+            [{event_id:2,event_type:'updated',ypo:'ADMIN-CHANGE',occurred_at:'2026-12-01T10:00:00Z',actor_email:'editor@example.test',changes:{readyDate:{old:'2027-01-07',new:'2027-01-08'}}}]);
+        }
+        if (op==='password') return payload===14 ? ok({}) : err('400');
         if (op==='history') return ok([{event_type:'updated', occurred_at:'2026-12-01T10:00:00Z', actor_email:'editor@example.test', changes:{paid:{old:'Pending',new:'Paid'}}}]);
         if (op==='invitations' && role==='admin') return ok({invitations,delivery_ready:true});
         if (op==='invite' && role==='admin') {
@@ -60,6 +65,9 @@ const err = code => ({data:null, error:{code}});
         let callback;
         window.FLEXIMP_CLOUD = {
           onSession: cb => { callback=cb; setTimeout(()=>cb(null),0); },
+          passwordSignIn: async (email,password) => { if (password !== 'synthetic-test-password') return {error:{code:'invalid_credentials'}}; setTimeout(()=>callback(email),25); return {error:null}; },
+          setPassword: password => fixtureRPC('password',password.length),
+          activity: filters => fixtureRPC('activity',filters),
           signIn: async email => { setTimeout(()=>callback(email),25); return {error:null}; },
           signOut: async () => { callback(null); return {error:null}; },
           load: () => fixtureRPC('state'),
@@ -72,7 +80,8 @@ const err = code => ({data:null, error:{code}});
         };`}));
       await page.goto(base);
       await page.locator('#login-email').fill(email);
-      await page.locator('#send-link').click();
+      await page.locator('#login-password').fill('synthetic-test-password');
+      await page.locator('#password-sign-in').click();
       return page;
     };
     const guest = await connect('unassigned@example.test');
@@ -160,6 +169,20 @@ const err = code => ({data:null, error:{code}});
     const [dl] = await Promise.all([editor.waitForEvent('download'),editor.locator('#save-recovery').click()]);
     assert.equal(JSON.parse(await fs.readFile(await dl.path(),'utf8')).orders[0].ypo,'EDITOR-OLD-COPY');
     console.log('PASS: stale save did not overwrite changes; unsaved edit could be downloaded.');
+    await admin.locator('#open-password').click();
+    await admin.locator('#new-password').fill('fixture-set-12');
+    await admin.locator('#confirm-password').fill('fixture-set-12');
+    await admin.locator('#save-password').click();
+    await admin.getByText('Password saved.',{exact:false}).waitFor();
+    await admin.locator('#password-dialog').getByRole('button',{name:'Close'}).click();
+    await admin.locator('#open-team').click();
+    await admin.locator('#open-activity').click();
+    await admin.getByText('Edited · ADMIN-CHANGE',{exact:true}).waitFor();
+    await admin.getByText('Ready date: 07/01/27 → 08/01/27',{exact:true}).waitFor();
+    await admin.locator('#activity-action').selectOption('deleted');
+    await admin.getByRole('button',{name:'Apply filters'}).click();
+    await admin.getByText('Deleted · YPO-DELETED',{exact:true}).waitFor();
+    await admin.locator('#activity-dialog').getByRole('button',{name:'Close'}).click();
     await admin.locator('#open-team').click();
     await admin.getByText('viewer@example.test · viewer',{exact:true}).waitFor();
     await admin.getByText('No invitations sent from FLEXIMP yet.').waitFor();

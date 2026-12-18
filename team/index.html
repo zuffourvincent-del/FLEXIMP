@@ -30,11 +30,18 @@
   <div class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
     <p class="text-sm font-semibold text-blue-700">Flexknit · Team access</p>
     <h1 class="mt-2 text-2xl font-bold">Yarn Import Tracker</h1>
-    <p class="mt-2 text-sm text-slate-600">Sign in with the work email your team invited.</p>
+    <p class="mt-2 text-sm text-slate-600">Sign in with your approved work email and password.</p>
     <form id="sign-in-form" class="mt-6 space-y-4">
       <label for="login-email" class="block text-sm font-medium">Work email</label>
       <input id="login-email" type="email" required autocomplete="email" placeholder="name@company.com" class="w-full rounded-lg border border-slate-300 px-3 py-2">
-      <button id="send-link" class="w-full rounded-lg bg-blue-700 px-4 py-2.5 font-semibold text-white disabled:opacity-50">Email me a sign-in link</button>
+      <label for="login-password" class="block text-sm font-medium">Password</label>
+      <input id="login-password" type="password" required autocomplete="current-password" class="w-full rounded-lg border border-slate-300 px-3 py-2">
+      <button id="password-sign-in" type="submit" class="w-full rounded-lg bg-blue-700 px-4 py-2.5 font-semibold text-white disabled:opacity-50">Sign in</button>
+      <details id="login-help" class="text-sm">
+        <summary class="cursor-pointer font-semibold text-blue-700">Need to set or reset your password?</summary>
+        <p class="my-2 text-slate-600">Enter your work email above. Use the sign-in link, then choose Set password. If email delivery is unavailable, contact your administrator.</p>
+        <button id="send-link" type="button" class="font-semibold text-blue-700 underline">Email me a sign-in link</button>
+      </details>
     </form>
     <p id="session-message" role="status" class="mt-4 text-sm text-slate-700">Checking configuration…</p>
     <button id="sign-out-gate" type="button" class="hidden mt-4 text-sm font-semibold text-blue-700 underline">Use another account</button>
@@ -46,7 +53,8 @@
     <span id="sync-status" role="status" class="flex-1 text-slate-700"></span>
     <button id="save-recovery" type="button" class="hidden font-semibold text-blue-800 underline">Download unsaved copy</button>
     <button id="refresh-orders" type="button" class="font-semibold text-blue-800 underline">Refresh</button>
-    <button id="open-team" type="button" class="hidden font-semibold text-blue-800 underline">Team access</button>
+    <button id="open-team" type="button" class="hidden font-semibold text-blue-800 underline">Admin console</button>
+    <button id="open-password" type="button" class="font-semibold text-blue-800 underline">Set password</button>
     <button id="sign-out" type="button" class="font-semibold text-blue-800 underline">Sign out</button>
   </aside>
 
@@ -342,9 +350,10 @@
 
   <dialog id="team-dialog" aria-labelledby="team-title" class="work-dialog rounded-xl border border-slate-200 bg-white p-5 shadow-xl backdrop:bg-slate-900/50">
     <div class="mb-3 flex items-center justify-between">
-      <h2 id="team-title" class="text-lg font-bold">Team access</h2>
+      <h2 id="team-title" class="text-lg font-bold">Admin console</h2>
       <button id="close-team" type="button" class="rounded border border-slate-300 px-3 py-1 text-sm">Close</button>
     </div>
+    <button id="open-activity" type="button" class="mb-3 rounded border border-slate-300 px-3 py-2 text-sm font-semibold">Order activity log</button>
     <p data-team-legacy class="text-sm text-slate-600">Invite new users in Supabase Authentication first, then assign their role here.</p>
     <section data-team-addition hidden>
     <h3 class="font-semibold">Invite someone</h3>
@@ -380,6 +389,37 @@
     </form>
   </dialog>
 
+  <dialog id="password-dialog" aria-labelledby="password-title" class="work-dialog rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+    <div class="mb-3 flex items-center justify-between">
+      <h2 id="password-title" class="text-lg font-bold">Set password</h2>
+      <form method="dialog"><button type="submit" class="rounded border border-slate-300 px-3 py-1 text-sm">Close</button></form>
+    </div>
+    <form id="password-form" class="space-y-3">
+      <label for="new-password" class="block text-sm font-medium">New password (at least 12 characters)</label>
+      <input id="new-password" type="password" minlength="12" required autocomplete="new-password" class="w-full rounded border border-slate-300 px-3 py-2">
+      <label for="confirm-password" class="block text-sm font-medium">Confirm password</label>
+      <input id="confirm-password" type="password" minlength="12" required autocomplete="new-password" class="w-full rounded border border-slate-300 px-3 py-2">
+      <button id="save-password" type="submit" class="rounded bg-blue-700 px-3 py-2 text-sm font-semibold text-white">Save password</button>
+      <p id="password-message" role="status" class="text-sm"></p>
+    </form>
+  </dialog>
+  <dialog id="activity-dialog" aria-labelledby="activity-title" class="work-dialog rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+    <div class="mb-3 flex items-center justify-between">
+      <h2 id="activity-title" class="text-lg font-bold">Order activity log</h2>
+      <form method="dialog"><button type="submit" class="rounded border border-slate-300 px-3 py-1 text-sm">Close</button></form>
+    </div>
+    <form id="activity-form" class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm">
+      <label>User email <input id="activity-email" type="email" maxlength="320" placeholder="All users" class="block w-full rounded border border-slate-300 px-2 py-1"></label>
+      <label>Action <select id="activity-action" class="block w-full rounded border border-slate-300 px-2 py-1"><option value="">All actions</option><option value="created">Added</option><option value="updated">Edited</option><option value="deleted">Deleted</option></select></label>
+      <label>From (Madagascar) <input id="activity-from" type="date" class="block w-full rounded border border-slate-300 px-2 py-1"></label>
+      <label>Through (Madagascar) <input id="activity-to" type="date" class="block w-full rounded border border-slate-300 px-2 py-1"></label>
+      <button type="submit" class="rounded bg-blue-700 px-3 py-2 text-sm font-semibold text-white">Apply filters</button>
+    </form>
+    <p id="activity-message" role="status" class="my-2 text-sm"></p>
+    <ol id="activity-list" class="divide-y text-sm work-wrap"></ol>
+    <button id="activity-more" type="button" class="hidden my-2 rounded border border-slate-300 px-3 py-2 text-sm">Load older activity</button>
+  </dialog>
+
   <dialog id="history-dialog" aria-labelledby="history-title" class="work-dialog rounded-xl border border-slate-200 bg-white p-5 shadow-xl backdrop:bg-slate-900/50">
     <div class="mb-3 flex items-center justify-between gap-3">
       <h2 id="history-title" class="text-lg font-bold work-wrap">Order history</h2>
@@ -394,7 +434,7 @@
   <script src="assets/xlsx.js"></script>
   <script src="assets/lucide.js"></script>
   <script src="config.js?v=a8fb4c0d41e7"></script>
-  <script src="cloud.js?v=a8fb4c0d41e7"></script>
-  <script src="app.js?v=20261218-ready-date"></script>
+  <script src="cloud.js?v=20261218-password"></script>
+  <script src="app.js?v=20261218-admin"></script>
 </body>
 </html>
