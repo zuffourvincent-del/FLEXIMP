@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FLEXIMP Local Tracker</title>
+  <link rel="stylesheet" href="../team/assets/tailwind.css">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <style>
+    body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+    }
+    .modal-backdrop {
+      background-color: rgba(15, 23, 42, 0.55);
+      backdrop-filter: blur(2px);
+    }
+    [data-team-addition][hidden] { display: none !important; }
+    .work-pill { display: inline-block; margin: 0 .2rem .15rem 0; border-radius: .375rem; background: #fef3c7; color: #78350f; padding: .125rem .3rem; font-size: .7rem; line-height: 1.2; }
+    .work-dialog { width: min(94vw, 36rem); max-height: 86vh; overflow: auto; margin: auto; }
+    #order-modal > div { max-height: calc(100dvh - 2rem); overflow-y: auto; }
+    #orders-tbody .work-wrap { min-width: 8rem; max-width: 14rem; }
+    .work-wrap { white-space: normal; overflow-wrap: anywhere; }
+    @page { size: landscape; margin: 10mm; }
+  </style>
+</head>
+<body class="min-h-screen">
+<div id="workspace" class="min-h-screen">
+  <aside class="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-blue-100 bg-blue-50 px-4 py-2 text-sm">
+    <strong>Local tracker</strong>
+    <span id="sync-status" role="status" class="flex-1 text-slate-700">Opening browser storage…</span>
+    <a href="../team/" class="font-semibold text-blue-800 underline">Shared team tracker</a>
+    <button id="save-recovery" type="button" class="hidden font-semibold text-blue-800 underline">Download unsaved copy</button>
+    <button id="refresh-orders" type="button" class="font-semibold text-blue-800 underline">Refresh</button>
+  </aside>
+
+
+  <!-- Full-Screen Landscape Header -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+    <div class="w-full max-w-none px-4 sm:px-6 lg:px-8 min-h-14 py-2 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0 font-bold text-xs">FK</div>
+        <div class="min-w-0">
+          <h1 class="text-base font-bold text-slate-900 truncate">Flexknit Yarn Import Tracker</h1>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 shrink-0">
+        <input id="input-import-file" type="file" accept=".xlsx,.xls,.csv" class="hidden" />
+        <button id="btn-import-xlsx" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-medium transition">
+          <i data-lucide="upload" class="w-4 h-4"></i>
+          <span class="hidden sm:inline">Import .XLSX</span>
+        </button>
+        <button id="btn-export-xlsx" type="button" title="Export rows matching the current filters" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-medium transition">
+          <i data-lucide="file-spreadsheet" class="w-4 h-4"></i>
+          <span>Export .XLSX</span>
+        </button>
+        <button id="btn-fullscreen" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-medium transition" title="Toggle Fullscreen">
+          <i data-lucide="maximize-2" class="w-4 h-4"></i>
+        </button>
+        <button id="btn-add-import" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-medium transition">
+          <i data-lucide="plus" class="w-4 h-4"></i>
+          <span>Add Order</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 w-full max-w-none px-2 sm:px-4 py-3 space-y-4">
+
+    <!-- Compact KPI Strip -->
+    <section class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div class="bg-white rounded-xl border border-slate-200 px-4 py-3 flex items-center justify-between">
+        <div>
+          <div class="text-xs text-slate-500 font-medium">Total Orders</div>
+          <div id="kpi-total" class="text-xl font-bold text-slate-900 mt-0.5">0</div>
+        </div>
+        <div id="kpi-modes" class="text-xs text-slate-500 text-right">0 SEA &bull; 0 AIR &bull; 0 COU</div>
+      </div>
+
+      <div class="bg-white rounded-xl border border-slate-200 px-4 py-3 flex items-center justify-between">
+        <div>
+          <div class="text-xs text-slate-500 font-medium">In Transit / Customs</div>
+          <div id="kpi-active" class="text-xl font-bold text-blue-600 mt-0.5">0</div>
+        </div>
+        <i data-lucide="ship" class="w-5 h-5 text-blue-500"></i>
+      </div>
+    </section>
+
+    <!-- Search & Filter Bar -->
+    <section class="bg-white rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="relative flex-1 min-w-[220px]">
+        <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+        <input id="filter-search" type="text" placeholder="Search YPO ref, FOCUS ref, supplier, carrier, buyer..." class="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <select id="filter-supplier" class="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"><option value="ALL">All Suppliers</option></select>
+        <select id="filter-mode" class="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+          <option value="ALL">All Modes</option>
+          <option value="SEA">SEA</option>
+          <option value="AIR">AIR</option>
+          <option value="COU">COU</option>
+        </select>
+        <select id="filter-exemption" class="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"><option value="ALL">All Delay Reasons</option><option value="No Delay">No Delay</option><option value="Supplier Production Delay">Supplier Production Delay</option><option value="Vessel Delay">Vessel Delay</option><option value="Flight Delay">Flight Delay</option><option value="Port / Customs Congestion">Port / Customs Congestion</option><option value="Missing / Late Docs">Missing / Late Docs</option><option value="Payment / L/C Hold">Payment / L/C Hold</option><option value="Bad Weather">Bad Weather</option></select>
+        <select id="filter-pay" class="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+          <option value="ALL">All Payments</option>
+          <option value="Pending">Unpaid</option>
+          <option value="Paid">OK (Paid)</option>
+        </select>
+        <details id="data-tools" class="relative ml-auto">
+          <summary class="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700">Data tools</summary>
+          <div class="absolute right-0 z-20 mt-1 w-56 rounded-lg border border-slate-200 bg-white p-2 shadow-lg">
+            <p class="px-2 pb-1 pt-0.5 text-xs text-slate-500">Orders sync to the team workspace.</p>
+            <button id="btn-backup" type="button" class="block w-full rounded px-2 py-2 text-left text-sm hover:bg-slate-100">Download full backup</button>
+            <button id="btn-restore" type="button" class="block w-full rounded px-2 py-2 text-left text-sm hover:bg-slate-100">Restore from backup</button>
+            <button id="btn-migrate" type="button" class="hidden block w-full rounded px-2 py-2 text-left text-sm hover:bg-slate-100">Copy orders from the original browser tracker</button>
+            <input id="input-backup-file" type="file" accept=".json,application/json" class="hidden" />
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section aria-labelledby="attention-heading" class="rounded-xl border border-slate-200 bg-white p-3">
+      <h2 id="attention-heading" class="font-semibold">Needs attention <span id="attention-count" class="text-blue-700"></span></h2>
+      <p class="my-2 text-sm text-slate-600">Overdue shipment dates and unpaid orders<span data-team-addition hidden>, plus open orders missing an owner or next action</span>.</p>
+      <label for="filter-attention" class="text-sm font-medium">Show</label>
+      <select id="filter-attention" class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm">
+        <option value="all">All orders</option><option value="any">Needs attention</option>
+        <option value="late">Overdue shipments</option><option value="unpaid">Unpaid orders</option>
+        <option value="missing" data-team-addition hidden>Missing follow-up</option>
+      </select>
+    </section>
+
+    <!-- Transit Time Legend -->
+    <section class="bg-white rounded-xl border border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+      <div class="flex items-center gap-1.5 font-semibold text-slate-700">
+        <i data-lucide="clock" class="w-3.5 h-3.5 text-blue-600"></i>
+        <span>Transit Time Legend:</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 font-medium">CN &ndash; MG: <strong>38 days</strong></span>
+        <span class="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 font-medium">MU &ndash; MG: <strong>3 days</strong></span>
+        <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 font-medium">IT &ndash; MG: <strong>42 days</strong></span>
+        <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 font-medium">UK &ndash; MG: <strong>40 days</strong></span>
+        <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 font-medium">IN &ndash; MG: <strong>35 days</strong></span>
+      </div>
+    </section>
+
+    <!-- Single Clean Master Table -->
+    <section class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="bg-slate-50 border-b border-slate-200 text-[10px] font-semibold text-slate-600 uppercase tracking-tight">
+              <th class="py-2 px-1 whitespace-nowrap">YPO Ref</th>
+              <th class="py-2 px-1 whitespace-nowrap">FOCUS Ref</th>
+              <th class="py-2 px-1 whitespace-nowrap">Supplier</th>
+              <th scope="col" class="py-2 px-1 whitespace-nowrap">Ready Date</th>
+              <th class="py-2 px-1 whitespace-nowrap">Mode of Payment</th>
+              <th class="py-2 px-1 whitespace-nowrap">Buyer Name</th>
+              <th class="py-2 px-1 whitespace-nowrap">Mode</th>
+              <th class="py-2 px-1 whitespace-nowrap">ETD</th>
+              <th class="py-2 px-1 whitespace-nowrap">ETA</th>
+              <th class="py-2 px-1 whitespace-nowrap">In House</th>
+              <th class="py-2 px-1 whitespace-nowrap">Exemptions</th>
+              <th class="py-2 px-1 whitespace-nowrap">Liner / Air</th>
+              <th class="py-2 px-1 whitespace-nowrap">Status</th>
+              <th class="py-2 px-1 whitespace-nowrap">Follow-up</th>
+              <th class="py-2 px-1 text-right whitespace-nowrap">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="orders-tbody" class="divide-y divide-slate-100 text-sm"></tbody>
+        </table>
+      </div>
+      <div id="orders-empty" class="hidden py-10 text-center text-sm text-slate-500">No orders match your filter.</div>
+    </section>
+
+  </main>
+
+  <!-- Add / Edit Modal -->
+  <div id="order-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl max-w-2xl w-full max-h-[calc(100dvh-2rem)] overflow-hidden flex flex-col">
+      <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+        <h2 id="modal-title" class="text-base font-bold text-slate-900">Add Yarn Order</h2>
+        <button id="btn-close-modal" type="button" class="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+      <form id="order-form" class="min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
+        <input type="hidden" id="f-id" />
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <div>
+            <label class="block text-xs font-medium text-slate-700 mb-1">YPO Ref *</label>
+            <input id="f-ypo" required type="text" placeholder="Enter YPO reference" class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-700 mb-1">FOCUS Ref</label>
+            <input id="f-focus" type="text" placeholder="Optional FOCUS ref" class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-700 mb-1">Supplier *</label>
+            <select id="f-supplier" required class="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"></select>
+            <input id="f-supplier-new" type="text" placeholder="Enter new supplier name..." class="hidden mt-2 w-full px-3 py-2 border border-blue-400 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <div>
+            <label for="f-ready-date" class="block text-xs font-medium text-slate-700 mb-1">Ready Date</label>
+            <input id="f-ready-date" type="date" max="9999-12-31" class="w-full px-2.5 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-700 mb-1">Mode of Payment *</label>
+            <select id="f-payment" class="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="L/C 60 Days">L/C 60 Days</option>
+              <option value="L/C at Sight">L/C at Sight</option>
+              <option value="TT 30% Adv / 70% BL">TT 30% Adv / 70% BL</option>
+              <option value="DP at Sight">DP at Sight</option>
+              <option value="Net 45 Days">Net 45 Days</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-700 mb-1">Origin *</label>
+            <select id="f-origin" class="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="CN">CN (38d)</option>
+              <option value="MU">MU (3d)</option>
+              <option value="IT">IT (42d)</option>
+              <option value="UK">UK (40d)</option>
+              <option value="IN">IN (35d)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label class="block text-xs font-medium text-slate-700 mb-1">Mode of Shipment *</label>
+            <select id="f-mode" class="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="SEA">SEA</option>
+              <option value="AIR">AIR</option>
+              <option value="COU">COU</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-700 mb-1">Liner / Airline / Courier *</label>
+            <select id="f-carrier" required class="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"></select>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-5 gap-3">
+          <div>
+            <label class="block text-xs font-medium text-slate-700 mb-1">ETD *</label>
+            <input id="f-etd" required type="date" class="w-full px-2.5 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-700 mb-1">ETA *</label>
+            <input id="f-eta" required type="date" class="w-full px-2.5 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-700 mb-1">In House</label>
+            <input id="f-inhouse" type="date" class="w-full px-2.5 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-700 mb-1">Exemptions</label>
+            <select id="f-exemption" class="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="No Delay">No Delay</option>
+              <option value="Supplier Production Delay">Supplier Production Delay</option>
+              <option value="Vessel Delay">Vessel Delay</option>
+              <option value="Flight Delay">Flight Delay</option>
+              <option value="Port / Customs Congestion">Port / Customs Congestion</option>
+              <option value="Missing / Late Docs">Missing / Late Docs</option>
+              <option value="Payment / L/C Hold">Payment / L/C Hold</option>
+              <option value="Bad Weather">Bad Weather</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-700 mb-1">Status</label>
+            <select id="f-status" class="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="In Production">In Production</option>
+              <option value="In Transit">In Transit</option>
+              <option value="Customs / Port">Customs / Port</option>
+              <option value="Delivered">Delivered</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-slate-100">
+          <div>
+            <label class="block text-xs font-medium text-slate-700 mb-1">Buyer Name *</label>
+            <input id="f-buyer" required type="text" placeholder="Buyer / Brand" class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-700 mb-1">Invoice Value (USD) *</label>
+            <input id="f-usd" required type="number" min="0" step="0.01" placeholder="0.00" class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-700 mb-1">Payment Status</label>
+            <select id="f-paid" class="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="Pending">Unpaid</option>
+              <option value="Paid">OK (Paid)</option>
+            </select>
+          </div>
+        </div>
+
+        <div data-team-addition hidden class="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-slate-100 pt-2">
+          <div>
+            <label for="f-follow-up-owner" class="block text-xs font-medium text-slate-700 mb-1">Follow-up owner</label>
+            <input id="f-follow-up-owner" maxlength="254" type="text" placeholder="Team member or work email" class="w-full rounded-lg border border-slate-300 px-3 py-2">
+          </div>
+          <div>
+            <label for="f-next-action" class="block text-xs font-medium text-slate-700 mb-1">Next action</label>
+            <input id="f-next-action" maxlength="300" type="text" placeholder="e.g. Confirm revised ETA" class="w-full rounded-lg border border-slate-300 px-3 py-2">
+          </div>
+        </div>
+
+        <div class="pt-3 flex justify-end gap-2 border-t border-slate-200">
+          <button id="btn-cancel-modal" type="button" class="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 font-medium">Cancel</button>
+          <button type="submit" class="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium">Save Order</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="hidden fixed bottom-5 right-5 z-50 bg-slate-900 text-white text-sm px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2">
+    <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400"></i>
+    <span id="toast-msg">Saved</span>
+  </div>
+
+  <script src="../team/assets/xlsx.js"></script>
+  <script src="../team/assets/lucide.js"></script>
+  <script src="app.js?v=20261218-local"></script>
+</body>
+</html>
