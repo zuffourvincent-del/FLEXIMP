@@ -20,7 +20,12 @@
     staffAccount: details => client.functions.invoke('fleximp-staff-account', {body:details}),
     setPassword: password => client.auth.updateUser({password}),
     activity: filters => client.rpc('fleximp_admin_activity', filters),
-    signOut: () => client.auth.signOut({scope: 'local'}),
+    signOut: (all = false) => client.auth.signOut({scope: all ? 'global' : 'local'}),
+    mfaLevel: () => client.auth.mfa.getAuthenticatorAssuranceLevel(),
+    mfaFactors: () => client.auth.mfa.listFactors(),
+    mfaEnroll: () => client.auth.mfa.enroll({factorType:'totp',issuer:'YDT',friendlyName:'YDT ' + new Date().toISOString().replace(/[^0-9]/g,'')}),
+    mfaVerify: (factorId, code) => client.auth.mfa.challengeAndVerify({factorId,code}),
+    mfaCancel: factorId => client.auth.mfa.unenroll({factorId}),
     load: () => client.rpc('fleximp_get_state'),
     save: (revision, orders) => client.rpc('fleximp_save_orders', {
       expected_revision: revision, proposed_orders: orders

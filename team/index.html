@@ -76,6 +76,15 @@
       <button id="password-sign-in" type="submit" class="w-full rounded-lg bg-blue-700 px-4 py-2.5 font-semibold text-white disabled:opacity-50">Sign in</button>
       <p class="text-sm text-slate-600">Need a password? Ask your YDT administrator.</p>
     </form>
+    <form id="mfa-sign-in-form" class="hidden mt-4 grid gap-2">
+      <h2 class="font-semibold">Enter your authenticator code</h2>
+      <label for="mfa-factor-select" class="text-sm">Authenticator</label>
+      <select id="mfa-factor-select" class="w-full rounded border border-slate-300 p-2"></select>
+      <label for="mfa-sign-in-code" class="text-sm">Six-digit code</label>
+      <input id="mfa-sign-in-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required class="w-full rounded border border-slate-300 p-2">
+      <button id="mfa-sign-in-verify" type="submit" class="rounded bg-blue-700 px-3 py-2 font-semibold text-white">Verify code</button>
+    </form>
+    <button id="mfa-check-retry" type="button" class="hidden mt-3 rounded border border-slate-300 px-3 py-2 text-sm">Retry security check</button>
     <p id="session-message" role="status" class="mt-4 text-sm text-slate-700">Checking configuration…</p>
     <button id="sign-out-gate" type="button" class="hidden mt-4 text-sm font-semibold text-blue-700 underline">Use another account</button>
   </div>
@@ -88,6 +97,7 @@
     <button id="refresh-orders" type="button" class="font-semibold text-blue-800 underline">Refresh</button>
     <button id="open-notifications" type="button" aria-haspopup="dialog" class="hidden rounded border border-slate-300 bg-white px-3 py-1 font-semibold text-blue-800">Notifications <span id="notifications-badge" class="hidden rounded bg-blue-700 px-2 py-0.5 text-xs text-white"></span></button>
     <button id="open-team" type="button" class="hidden font-semibold text-blue-800 underline">Admin console</button>
+    <button id="open-security" type="button" class="hidden font-semibold text-blue-800 underline">Account security</button>
     <button id="open-password" type="button" class="font-semibold text-blue-800 underline">Set password</button>
     <button id="sign-out" type="button" class="font-semibold text-blue-800 underline">Sign out</button>
   </aside>
@@ -445,6 +455,27 @@
     </form>
   </dialog>
 
+  <dialog id="security-dialog" class="work-dialog rounded-xl border border-slate-200 bg-white p-5 shadow-xl" aria-labelledby="security-title">
+    <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <h2 id="security-title" class="text-lg font-bold">Account security</h2>
+      <button id="security-close" type="button" class="rounded border border-slate-300 px-3 py-1 text-sm">Close</button>
+    </div>
+    <p class="mb-2 text-sm text-slate-700">Add an authenticator app to your Admin account. Keep an independent backup authenticator and confirm you can still access the Supabase project dashboard before relying on this device alone.</p>
+    <p class="mb-2 text-xs text-slate-600">Verifying a new authenticator may sign out your other sessions. Workspace-wide server enforcement is not enabled during setup.</p>
+    <p id="security-summary" class="my-2 text-sm font-semibold text-slate-700"></p>
+    <button id="security-enroll" type="button" class="hidden rounded bg-blue-700 px-3 py-2 font-semibold text-white">Set up authenticator</button>
+    <form id="security-enroll-form" class="hidden mt-3 space-y-2">
+      <p class="text-sm">Scan the QR code. On the same phone, choose manual setup in your authenticator and enter the key below. Name the account YDT.</p>
+      <img id="security-qr" width="192" height="192" alt="Scan in your authenticator app" class="hidden">
+      <label for="security-key" class="block text-sm">Manual setup key (keep private)</label>
+      <input id="security-key" readonly class="w-full rounded border border-slate-300 p-2" spellcheck="false" autocomplete="off">
+      <label for="security-code" class="block text-sm">Six-digit code from your authenticator</label>
+      <input id="security-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required class="w-full rounded border border-slate-300 p-2">
+      <button id="security-verify" type="submit" class="rounded bg-blue-700 px-3 py-2 font-semibold text-white">Verify and activate</button>
+    </form>
+    <p id="security-message" role="status" class="my-3 text-sm text-slate-700"></p>
+    <button id="security-sign-out-all" type="button" class="rounded border border-slate-300 px-3 py-2 text-sm font-semibold">Sign out all devices</button>
+  </dialog>
   <dialog id="password-dialog" aria-labelledby="password-title" class="work-dialog rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
     <div class="mb-3 flex items-center justify-between">
       <h2 id="password-title" class="text-lg font-bold">Set password</h2>
@@ -531,9 +562,9 @@
   <script src="assets/xlsx.js"></script>
   <script src="assets/lucide.js"></script>
   <script src="config.js?v=a8fb4c0d41e7"></script>
-  <script src="cloud.js?v=20261218-usernames"></script>
+  <script src="cloud.js?v=20261218-mfa-pilot"></script>
     <script src="../assets/ydt-mobile.js?v=1"></script>
   <script src="../assets/ydt-safety.js?v=1"></script>
-  <script src="app.js?v=20261218-ydt-hardening"></script>
+  <script src="app.js?v=20261218-mfa-pilot"></script>
 </body>
 </html>

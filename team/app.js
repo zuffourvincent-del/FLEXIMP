@@ -40,6 +40,8 @@
       const mayEdit = () => (cloudRole === 'admin' || cloudRole === 'editor') && !saving && cloudRevision !== null;
       const syncStatus = message => { byId('sync-status').textContent = message; };
       let activeUser = null, epoch = 0, writeSeq = 0, pullId = 0, pullInProgress = false;
+      let mfaReady = false, mfaRequest = 0, mfaBusy = false;
+      let securityRequest = 0, securityBusy = false, pendingFactor = null;
       let cloudRole = null, cloudRevision = null, saving = false, modalRevision = null;
       let unsavedOrders = null;
       let supplierDirectory = [];
@@ -110,6 +112,8 @@
       function controls() {
         byId('role-label').textContent = cloudRole ? cloudRole[0].toUpperCase() + cloudRole.slice(1) : '';
         byId('open-team').classList.toggle('hidden', !isAdmin());
+        byId('open-security').classList.toggle('hidden', !isAdmin());
+        if (!isAdmin() && byId('security-dialog').open) closeSecurity(true);
         if (!isAdmin()) byId('open-notifications').classList.add('hidden');
         if (!isAdmin() && byId('activity-dialog').open) {
           byId('activity-dialog').close();
@@ -189,12 +193,16 @@
         byId('password-form').reset();
         clearActivity();
         clearNotifications();
+        byId('mfa-sign-in-form').classList.add('hidden');
+        byId('mfa-sign-in-form').reset();
+        byId('mfa-factor-select').replaceChildren();
+        byId('mfa-check-retry').classList.add('hidden');
         byId('sign-out-gate').classList.toggle('hidden', !activeUser);
         byId('session-message').textContent = message;
       }
 
       async function pullOrders(force = false) {
-        if (!activeUser || saving || pullInProgress ||
+        if (!activeUser || !mfaReady || saving || pullInProgress ||
             (!force && (!byId('order-modal').classList.contains('hidden') || byId('orders-tbody').contains(document.activeElement)))) return;
         const ticket = epoch;
         const sequence = writeSeq;
@@ -715,6 +723,196 @@
         }
       }
 
+      function advanceMfa() {
+        mfaReady = true;
+        byId('mfa-sign-in-form').classList.add('hidden');
+        byId('mfa-sign-in-code').value = '';
+        byId('mfa-check-retry').classList.add('hidden');
+        byId('session-message').textContent = 'Checking your team access…';
+        void pullOrders(true);
+      }
+      async function checkMfa() {
+        if (!activeUser || mfaBusy || mfaReady) return;
+        const ticket = epoch, request = ++mfaRequest;
+        const current = () => ticket === epoch && request === mfaRequest && Boolean(activeUser);
+        mfaBusy = true;
+        const note = byId('session-message');
+        byId('mfa-check-retry').classList.add('hidden');
+        note.textContent = 'Checking account security…';
+        try {
+          const level = await cloud.mfaLevel();
+          if (!current()) return;
+          const l = level.data;
+          if (level.error || !['aal1','aal2'].includes(l?.currentLevel) ||
+              !['aal1','aal2'].includes(l?.nextLevel)) throw Error('Unknown session level');
+          if (l.currentLevel === 'aal2' && l.nextLevel === 'aal1') {
+            note.textContent = 'Your security setup changed. Use another account to sign in again.';
+            return;
+          }
+          if (l.currentLevel === 'aal2' || l.nextLevel === 'aal1') {advanceMfa();return;}
+          const {data,error} = await cloud.mfaFactors();
+          if (!current()) return;
+          if (error || !Array.isArray(data?.totp)) throw Error('Unable to list factors');
+          const factors = data.totp.filter(f => f.status === 'verified' && typeof f.id === 'string');
+          if (!factors.length) {
+            note.textContent = 'No supported authenticator is available for this account. Contact the project owner for recovery.';
+            return;
+          }
+          const select = byId('mfa-factor-select');
+          select.replaceChildren(...factors.map((f,i) => new Option(f.friendly_name || 'Authenticator ' + (i+1),f.id)));
+          byId('mfa-sign-in-form').classList.remove('hidden');
+          byId('mfa-sign-in-code').focus();
+          note.textContent = 'Open your authenticator app and enter the current code here.';
+        } catch {
+          if (current()) {
+            note.textContent = 'Could not check account security. Check your connection and retry.';
+            byId('mfa-check-retry').classList.remove('hidden');
+          }
+        } finally {
+          if (current()) mfaBusy = false;
+        }
+      }
+      async function verifySignInMfa() {
+        if (!activeUser || mfaReady || mfaBusy || byId('mfa-sign-in-form').classList.contains('hidden')) return;
+        const field = byId('mfa-sign-in-code'), code = field.value.trim(), factor = byId('mfa-factor-select').value;
+        if (!factor || !/^\d{6}$/.test(code)) return;
+        const ticket = epoch, request = ++mfaRequest;
+        const current = () => ticket === epoch && request === mfaRequest && Boolean(activeUser);
+        const verify = byId('mfa-sign-in-verify'), note = byId('session-message');
+        mfaBusy = true;
+        verify.disabled = true;
+        field.value = '';
+        note.textContent = 'Verifying…';
+        try {
+          const {error} = await cloud.mfaVerify(factor,code);
+          if (!current()) return;
+          if (error) throw error;
+          const level = await cloud.mfaLevel();
+          if (!current()) return;
+          if (level.error || level.data?.currentLevel !== 'aal2' || level.data?.nextLevel !== 'aal2') throw Error('Verification not yet confirmed');
+          advanceMfa();
+        } catch {
+          if (current()) {
+            note.textContent = 'Could not confirm that code. Try the next code or retry the security check.';
+            byId('mfa-check-retry').classList.remove('hidden');
+            field.focus();
+          }
+        } finally {
+          if (current()) {mfaBusy=false;verify.disabled=false;}
+        }
+      }
+      function clearSetupFields() {
+        byId('security-enroll-form').classList.add('hidden');
+        byId('security-enroll-form').reset();
+        byId('security-key').value = '';
+        const qr = byId('security-qr');
+        qr.removeAttribute('src');
+        qr.classList.add('hidden');
+      }
+      async function discardPending(factor) {
+        if (!factor || factor.user !== activeUser || factor.ticket !== epoch) return;
+        try {
+          const {data,error}=await cloud.mfaFactors();
+          if (!error && factor.user === activeUser && factor.ticket === epoch &&
+              data?.all?.some(f=>f.id===factor.id && f.status==='unverified')) await cloud.mfaCancel(factor.id);
+        } catch {}
+      }
+      function closeSecurity(force = false) {
+        if (securityBusy && !force) return;
+        const prior = pendingFactor;
+        pendingFactor = null;
+        securityRequest += 1;
+        securityBusy = false;
+        clearSetupFields();
+        byId('security-summary').textContent = '';
+        byId('security-message').textContent = '';
+        byId('security-dialog').close();
+        void discardPending(prior);
+      }
+      const securityCurrent = (req,ticket) => req===securityRequest && ticket===epoch && isAdmin() && byId('security-dialog').open;
+      function securityButtons(busy) {
+        securityBusy=busy;
+        for (const id of ['security-close','security-enroll','security-verify','security-sign-out-all']) byId(id).disabled=busy;
+      }
+      async function loadSecurity(message = '') {
+        const summary=byId('security-summary'), button=byId('security-enroll');
+        const req=++securityRequest,ticket=epoch;
+        clearSetupFields();
+        button.classList.add('hidden');
+        securityButtons(true);
+        summary.textContent='Checking your authenticators…';
+        byId('security-message').textContent=message;
+        try {
+          const {data,error}=await cloud.mfaFactors();
+          if (!securityCurrent(req,ticket)) return;
+          if(error || !Array.isArray(data?.totp)) throw Error('Unknown factors');
+          const count=data.totp.filter(f=>f.status==='verified').length;
+          summary.textContent=count ? count + (count===1 ? ' authenticator is active.' : ' authenticators are active.') : 'No authenticator enrolled yet.';
+          button.textContent=count ? 'Add backup authenticator' : 'Set up authenticator';
+          button.classList.remove('hidden');
+        } catch {
+          if(securityCurrent(req,ticket)) summary.textContent='Could not check authenticators. Close and reopen Account security to try again.';
+        } finally {
+          if(securityCurrent(req,ticket)) securityButtons(false);
+        }
+      }
+      async function enrollSecurity() {
+        if(!isAdmin() || securityBusy || pendingFactor || !byId('security-dialog').open) return;
+        const req=++securityRequest,ticket=epoch,user=activeUser;
+        const msg=byId('security-message'), button=byId('security-enroll');
+        securityButtons(true);
+        msg.textContent='Preparing your authenticator…';
+        try {
+          const {data,error}=await cloud.mfaEnroll();
+          const factor=data?.id ? {id:data.id,user,ticket} : null;
+          if(!securityCurrent(req,ticket)){void discardPending(factor);return;}
+          if(error || !factor || !/^[A-Z2-7]{16,128}$/i.test(data?.totp?.secret || '')) {
+            void discardPending(factor);
+            throw Error('Invalid authenticator data');
+          }
+          pendingFactor=factor;
+          const qr=byId('security-qr');
+          const svg=data.totp.qr_code;
+          // Load provider SVG as an image only. Do not insert it into the page as markup.
+          if(typeof svg==='string' && svg.length<=80000) {
+            if(svg.startsWith('data:image/svg+xml;utf-8,')) qr.src=svg;
+            else if(svg.startsWith('<svg')) qr.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
+            if(qr.hasAttribute('src')) qr.classList.remove('hidden');
+          }
+          byId('security-key').value=data.totp.secret;
+          byId('security-enroll-form').classList.remove('hidden');
+          button.classList.add('hidden');
+          msg.textContent='Add this key in your authenticator app, then enter the code below. Don’t share the setup key.';
+        } catch {
+          if(securityCurrent(req,ticket)) msg.textContent='Could not start setup. Your current sign-in is unchanged.';
+        } finally {
+          if(securityCurrent(req,ticket)) securityButtons(false);
+        }
+      }
+      async function verifyEnrollment() {
+        const factor=pendingFactor, input=byId('security-code'), code=input.value.trim();
+        if(!factor || !isAdmin() || securityBusy || !/^\d{6}$/.test(code)) return;
+        const req=++securityRequest,ticket=epoch;
+        const msg=byId('security-message');
+        securityButtons(true);
+        input.value='';
+        msg.textContent='Checking your code…';
+        try {
+          const {error}=await cloud.mfaVerify(factor.id,code);
+          if(!securityCurrent(req,ticket)) return;
+          if(error) throw error;
+          pendingFactor=null;
+          clearSetupFields();
+          await loadSecurity('Authenticator verified. Keep this session open and test a fresh sign-in before relying on it.');
+        } catch {
+          if(securityCurrent(req,ticket)) {
+            msg.textContent='Could not verify the code. Try the next six-digit code.';
+            input.focus();
+          }
+        } finally {
+          if(securityCurrent(req,ticket)) securityButtons(false);
+        }
+      }
       function startCloud() {
         const message = byId('session-message');
         byId('password-sign-in').disabled = !cloud;
@@ -729,7 +927,11 @@
           pullInProgress = false;
           saving = false;
           lockWorkspace(id ? 'Checking your team access…' : 'Use your YDT username to sign in.');
-          if (id) void pullOrders(true);
+          mfaReady = false;
+          mfaBusy = false;
+          mfaRequest += 1;
+          byId('mfa-sign-in-verify').disabled = false;
+          if (id) void checkMfa();
         });
         byId('sign-in-form').addEventListener('submit', async event => {
           event.preventDefault();
@@ -815,19 +1017,36 @@
           }
         });
         byId('activity-more').addEventListener('click', () => void loadActivity(true));
-        async function signOut() {
+        async function signOut(all = false) {
           activeUser = null;
           epoch += 1;
+          mfaReady = false;
+          mfaBusy = false;
+          mfaRequest += 1;
           lockWorkspace('Signing out…');
           try {
-            const {error} = await cloud.signOut();
+            const {error} = await cloud.signOut(all);
             if (error) throw error;
           } catch {
             message.textContent = 'Could not verify sign-out. Close this tab on a shared device.';
           }
         }
-        byId('sign-out').addEventListener('click', signOut);
-        byId('sign-out-gate').addEventListener('click', signOut);
+        byId('sign-out').addEventListener('click', () => void signOut());
+        byId('sign-out-gate').addEventListener('click', () => void signOut());
+        byId('security-sign-out-all').addEventListener('click', () => {
+          if (isAdmin() && !securityBusy && window.confirm('Sign out of YDT on all devices, including this one?')) void signOut(true);
+        });
+        byId('mfa-check-retry').addEventListener('click', () => void checkMfa());
+        byId('mfa-sign-in-form').addEventListener('submit', e => {e.preventDefault();void verifySignInMfa();});
+        byId('open-security').addEventListener('click', () => {
+          if (!isAdmin()) return;
+          byId('security-dialog').showModal();
+          void loadSecurity();
+        });
+        byId('security-close').addEventListener('click', () => closeSecurity());
+        byId('security-dialog').addEventListener('cancel', e => {e.preventDefault();closeSecurity();});
+        byId('security-enroll').addEventListener('click', () => void enrollSecurity());
+        byId('security-enroll-form').addEventListener('submit', e => {e.preventDefault();void verifyEnrollment();});
         byId('refresh-orders').addEventListener('click', () => pullOrders(true));
         byId('save-recovery').addEventListener('click', () => {
           if (unsavedOrders) downloadBackup(unsavedOrders, 'unsaved-copy');
