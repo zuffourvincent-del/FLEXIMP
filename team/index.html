@@ -20,6 +20,23 @@
     [data-team-addition][hidden] { display: none !important; }
     .work-pill { display: inline-block; margin: 0 .2rem .15rem 0; border-radius: .375rem; background: #fef3c7; color: #78350f; padding: .125rem .3rem; font-size: .7rem; line-height: 1.2; }
     .work-dialog { width: min(94vw, 36rem); max-height: 86vh; overflow: auto; margin: auto; }
+    #activity-dialog { width: min(94vw, 57rem); }
+    .audit-event { display:grid; grid-template-columns:9rem 12rem minmax(0,1fr); gap:1rem; padding:.9rem .35rem; }
+    .audit-event time, .audit-field { color:#475569; }
+    .audit-badge { display:inline-block; border-radius:.25rem; padding:.1rem .5rem; margin-bottom:.25rem; font-weight:700; }
+    .audit-badge[data-action="created"] { background:#dcfce7; color:#14532d; }
+    .audit-badge[data-action="updated"] { background:#dbeafe; color:#1e3a8a; }
+    .audit-badge[data-action="deleted"] { background:#fee2e2; color:#7f1d1d; }
+    .audit-diff { display:grid; grid-template-columns:minmax(6rem, .8fr) minmax(0, 1.4fr); gap:.3rem .7rem; margin:0 0 .45rem; overflow-wrap:anywhere; }
+    .audit-diff dd { margin:0; }
+    .audit-old { color:#475569; }
+    .audit-new { color:#0f172a; font-weight:600; }
+    .audit-columns { display:grid; grid-template-columns:9rem 12rem minmax(0,1fr); gap:1rem; padding:.4rem .35rem; color:#334155; border-bottom:1px solid #e2e8f0; font-weight:600; }
+    .audit-columns.hidden { display:none; }
+    @media(max-width:700px) {
+      .audit-event { grid-template-columns:minmax(0,1fr); gap:.45rem; }
+      .audit-columns { display:none; }
+    }
     #order-modal > div { max-height: calc(100dvh - 2rem); overflow-y: auto; }
     #orders-tbody .work-wrap { min-width: 8rem; max-width: 14rem; }
     .work-wrap { white-space: normal; overflow-wrap: anywhere; }
@@ -429,7 +446,7 @@
       <h2 id="activity-title" class="text-lg font-bold">User audit trail</h2>
       <form method="dialog"><button type="submit" class="rounded border border-slate-300 px-3 py-1 text-sm">Close</button></form>
     </div>
-    <p class="mb-3 text-sm text-slate-600">See who added, edited or deleted an order, and what changed. Select a user in the trail to see only their actions.</p>
+    <p class="mb-3 text-sm text-slate-600">Order changes in Madagascar time. Select a user to see only their actions.</p>
     <form id="activity-form" class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm">
       <label>Username or work email <input id="activity-email" type="text" maxlength="320" placeholder="All users" class="block w-full rounded border border-slate-300 px-2 py-1"></label>
       <label>Action <select id="activity-action" class="block w-full rounded border border-slate-300 px-2 py-1"><option value="">All actions</option><option value="created">Added</option><option value="updated">Edited</option><option value="deleted">Deleted</option></select></label>
@@ -439,7 +456,8 @@
       <button id="activity-reset" type="button" class="rounded border border-slate-300 px-3 py-2 text-sm">Clear filters</button>
     </form>
     <p id="activity-message" role="status" class="my-2 text-sm"></p>
-    <ol id="activity-list" class="divide-y text-sm work-wrap"></ol>
+    <div id="activity-columns" class="audit-columns hidden text-sm" aria-hidden="true"><span>Action / YPO</span><span>User / time</span><span>Order details / changes</span></div>
+    <ol id="activity-list" class="divide-y text-sm work-wrap" aria-label="Order activity results"></ol>
     <button id="activity-more" type="button" class="hidden my-2 rounded border border-slate-300 px-3 py-2 text-sm">Load older activity</button>
   </dialog>
 
@@ -448,7 +466,7 @@
       <h2 id="notifications-title" class="text-lg font-bold">Order notifications</h2>
       <form method="dialog"><button type="submit" class="rounded border border-slate-300 px-3 py-1 text-sm">Close</button></form>
     </div>
-    <p class="mb-3 text-sm text-slate-600">New orders and changes to departure (ETD) or arrival (ETA). The badge shows unread changes on this browser.</p>
+    <p class="mb-3 text-sm text-slate-600">New orders and changes to departure (ETD) or arrival (ETA). The button appears only while this browser has unread alerts.</p>
     <div class="flex flex-wrap items-center gap-2">
       <label class="text-sm">Show <select id="notifications-filter" class="rounded border border-slate-300 px-2 py-1"><option value="all">All alerts</option><option value="unread">Unread</option><option value="created">New orders</option><option value="updated">ETD / ETA changes</option></select></label>
       <button id="notifications-read" type="button" disabled class="rounded border border-slate-300 px-2 py-1 text-sm">Mark all as read</button>
@@ -473,6 +491,6 @@
   <script src="assets/lucide.js"></script>
   <script src="config.js?v=a8fb4c0d41e7"></script>
   <script src="cloud.js?v=20261218-usernames"></script>
-  <script src="app.js?v=20261218-ydt-notifications"></script>
+  <script src="app.js?v=20261218-ydt-quiet-alerts"></script>
 </body>
 </html>

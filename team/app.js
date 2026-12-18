@@ -67,7 +67,7 @@
       function controls() {
         byId('role-label').textContent = cloudRole ? cloudRole[0].toUpperCase() + cloudRole.slice(1) : '';
         byId('open-team').classList.toggle('hidden', !isAdmin());
-        byId('open-notifications').classList.toggle('hidden', !isAdmin());
+        if (!isAdmin()) byId('open-notifications').classList.add('hidden');
         if (!isAdmin() && byId('activity-dialog').open) {
           byId('activity-dialog').close();
           clearActivity();
@@ -115,12 +115,8 @@
         byId('workspace').classList.remove('hidden');
         byId('sign-in-screen').classList.add('hidden');
         syncStatus('Synced · revision ' + cloudRevision + (cloudRole === 'viewer' ? ' · read only' : ''));
-        if (isAdmin()) {
-          if (notificationLinkPending && !document.querySelector('dialog[open]')) {
-            notificationLinkPending = false;
-            byId('open-notifications').click();
-          } else void loadNotifications();
-        } else if (wasAdmin) clearNotifications();
+        if (isAdmin()) void loadNotifications();
+        else if (wasAdmin) clearNotifications();
       }
 
       function lockWorkspace(message) {
@@ -425,6 +421,80 @@
       function auditTime(date) {
         return new Date(date).toLocaleString('en-GB', {timeZone:'Indian/Antananarivo',dateStyle:'medium',timeStyle:'short'});
       }
+      function auditEntry(event) {
+        const eventLabels = {created:'Added',updated:'Edited',deleted:'Deleted'};
+        const li = document.createElement('li');
+        li.className = 'audit-event';
+        const order = document.createElement('div'), meta = document.createElement('div'), details = document.createElement('div');
+        const badge = document.createElement('span'), ref = document.createElement('p');
+        badge.className = 'audit-badge';
+        badge.dataset.action = event.event_type;
+        badge.textContent = eventLabels[event.event_type] || 'Changed';
+        ref.className = 'font-semibold';
+        ref.textContent = event.ypo || 'Order ID ' + event.order_id;
+        order.append(badge,ref);
+        if (event.actor_email) {
+          const actor = document.createElement('button');
+          actor.type = 'button';
+          actor.className = 'font-semibold text-blue-800 underline';
+          actor.textContent = event.actor_email;
+          actor.addEventListener('click', () => {
+            byId('activity-email').value = event.actor_email;
+            byId('activity-email').focus();
+            void loadActivity();
+          });
+          meta.append(actor);
+        } else meta.append('Unknown user');
+        const timestamp = document.createElement('p'), time = document.createElement('time');
+        time.dateTime = event.occurred_at;
+        time.textContent = auditTime(event.occurred_at);
+        timestamp.append(time);
+        meta.append(timestamp);
+
+        const keyFields = ['supplier','etd','eta','status'];
+        const source = event.changes || {};
+        const changes = (event.event_type === 'updated' ? Object.keys(historyLabels) : keyFields).filter(key => {
+          const pair = source[key];
+          if (!pair || typeof pair !== 'object') return false;
+          return event.event_type === 'updated' ? historyValue(key,pair.old) !== historyValue(key,pair.new) :
+            historyValue(key,event.event_type === 'deleted' ? pair.old : pair.new) !== 'Not set';
+        });
+        const addChanges = (target, keys) => {
+          if (!keys.length) return;
+          const dl = document.createElement('dl');
+          dl.className = 'audit-diff';
+          for (const key of keys) {
+            const label = document.createElement('dt'), diff = document.createElement('dd');
+            label.className = 'audit-field';
+            label.textContent = historyLabels[key];
+            const pair = source[key];
+            if (event.event_type === 'updated') {
+              const oldValue = document.createElement('span'), newValue = document.createElement('span');
+              oldValue.className = 'audit-old';
+              newValue.className = 'audit-new';
+              oldValue.textContent = historyValue(key,pair.old);
+              newValue.textContent = historyValue(key,pair.new);
+              diff.append(oldValue,' → ',newValue);
+            } else diff.textContent = historyValue(key,event.event_type === 'deleted' ? pair.old : pair.new);
+            dl.append(label,diff);
+          }
+          target.append(dl);
+        };
+        if (!changes.length) details.textContent = event.event_type === 'updated' ? 'No displayable field changes.' :
+          event.event_type === 'deleted' ? 'Order removed from the tracker.' : 'Order added to the tracker.';
+        addChanges(details,changes.slice(0,4));
+        if (changes.length > 4) {
+          const more = document.createElement('details'), label = document.createElement('summary');
+          label.className = 'cursor-pointer font-semibold text-blue-800';
+          label.textContent = (changes.length - 4) + ' more changes';
+          more.append(label);
+          addChanges(more,changes.slice(4));
+          details.append(more);
+        }
+        li.append(order,meta,details);
+        return li;
+      }
+
       let activityRequest = 0, activityCursor = null, activityFilters = null;
       function clearActivity() {
         activityRequest += 1;
@@ -432,6 +502,7 @@
         activityFilters = null;
         byId('activity-form').reset();
         byId('activity-list').replaceChildren();
+        byId('activity-columns').classList.add('hidden');
         byId('activity-message').textContent = '';
         byId('activity-more').classList.add('hidden');
       }
@@ -451,6 +522,7 @@
           };
           activityCursor = null;
           list.replaceChildren();
+          byId('activity-columns').classList.add('hidden');
           if (byId('activity-email').value.trim() && !activityFilters.p_email) {
             more.classList.add('hidden');
             message.textContent = 'Enter a valid username or work email.';
@@ -467,40 +539,11 @@
           const {data, error} = await cloud.activity({...activityFilters, p_before:activityCursor});
           if (!current()) return;
           if (error || !Array.isArray(data)) throw error || Error('Invalid response');
-          const eventLabels = {created:'Added',updated:'Edited',deleted:'Deleted'};
-          for (const event of data.slice(0,50)) {
-            const li = document.createElement('li');
-            li.className = 'py-2';
-            const title = document.createElement('p');
-            title.className = 'font-semibold';
-            title.textContent = (eventLabels[event.event_type] || 'Changed') + ' · ' + (event.ypo || 'Order ID ' + event.order_id);
-            const meta = document.createElement('p');
-            if (event.actor_email) {
-              const actor = document.createElement('button');
-              actor.type = 'button';
-              actor.className = 'font-semibold text-blue-800 underline';
-              actor.textContent = event.actor_email;
-              actor.addEventListener('click', () => {
-                byId('activity-email').value = event.actor_email;
-                byId('activity-email').focus();
-                void loadActivity();
-              });
-              meta.append(actor, ' · ' + auditTime(event.occurred_at));
-            } else meta.textContent = 'Unknown user · ' + auditTime(event.occurred_at);
-            li.append(title,meta);
-            if (event.event_type === 'updated') {
-              for (const [key, change] of Object.entries(event.changes || {})) {
-                if (!Object.hasOwn(historyLabels,key) || !change || typeof change !== 'object') continue;
-                const detail = document.createElement('p');
-                detail.textContent = historyLabels[key] + ': ' + historyValue(key,change.old) + ' → ' + historyValue(key,change.new);
-                li.append(detail);
-              }
-            }
-            list.append(li);
-          }
+          for (const event of data.slice(0,50)) list.append(auditEntry(event));
+          byId('activity-columns').classList.toggle('hidden', !list.children.length);
           activityCursor = data.length > 50 ? data[49].event_id : null;
           more.classList.toggle('hidden', !activityCursor);
-          message.textContent = list.children.length ? 'Latest first · Madagascar time' : 'No recorded activity matches these filters.';
+          message.textContent = list.children.length ? list.children.length + ' shown · Latest first' : 'No recorded activity matches these filters.';
         } catch {
           if (current()) {
             message.textContent = 'Activity could not be loaded. Try again.';
@@ -512,11 +555,18 @@
       // Notifications reuse the existing Admin-only, server-written audit history.
       // Only a read marker is kept on this browser; order details stay in memory.
       const notificationFields = {etd:'ETD', eta:'ETA', baseEta:'Original ETA'};
-      let notificationLinkPending = new URLSearchParams(location.search).get('view') === 'notifications';
       let notificationRequest = 0, notificationLoading = false, notificationRevision = null;
       let notificationEvents = [], notificationSeen = 0, notificationLimited = false;
-      let notificationError = false;
-      const notificationKey = () => 'ydt-notifications-seen-v1:' + activeUser;
+      let notificationError = false, notificationInitialized = false;
+      const notificationKey = () => 'ydt-notifications-seen-v2:' + activeUser;
+      function readNotificationMarker() {
+        try {
+          const stored = localStorage.getItem(notificationKey()) ??
+            localStorage.getItem('ydt-notifications-seen-v1:' + activeUser);
+          if (stored !== null && /^\d+$/.test(stored) && Number.isSafeInteger(Number(stored))) return Number(stored);
+        } catch {}
+        return null;
+      }
       const notificationDate = value => String(value ?? '').trim();
       function notificationChanges(row) {
         return Object.keys(notificationFields).filter(key => {
@@ -530,6 +580,7 @@
         notificationRevision = null;
         notificationEvents = [];
         notificationSeen = 0;
+        notificationInitialized = false;
         notificationError = false;
         notificationLimited = false;
         if (byId('notifications-dialog').open) byId('notifications-dialog').close();
@@ -541,7 +592,10 @@
         const badge = byId('notifications-badge');
         badge.textContent = unread ? String(unread) : '';
         badge.classList.toggle('hidden', !unread);
-        byId('open-notifications').setAttribute('aria-label', unread ? 'Notifications, ' + unread + ' unread' : 'Notifications');
+        const trigger = byId('open-notifications');
+        if (!unread && document.activeElement === trigger) byId('refresh-orders').focus();
+        trigger.classList.toggle('hidden', !isAdmin() || !unread);
+        trigger.setAttribute('aria-label', unread ? 'Notifications, ' + unread + ' unread' : 'Notifications');
         byId('notifications-read').disabled = !unread;
         byId('notifications-refresh').disabled = notificationLoading;
         const list = byId('notifications-list');
@@ -584,11 +638,15 @@
         renderNotifications();
         try {
           const found = [];
-          let before = null;
+          let before = null, newest = 0;
+          const stored = readNotificationMarker();
+          const firstVisit = !notificationInitialized && stored === null;
           for (let page = 0; page < 5; page += 1) {
             const {data,error} = await cloud.activity({p_before:before});
             if (!current()) return;
             if (error || !Array.isArray(data)) throw error || Error('Invalid alert response');
+            if (page === 0 && Number.isSafeInteger(data[0]?.event_id)) newest = data[0].event_id;
+            if (firstVisit) break; // Existing history is not a new notification.
             for (const row of data.slice(0,50)) {
               if (!Number.isSafeInteger(row.event_id) || row.event_id < 1) continue;
               if (row.event_type === 'created' || (row.event_type === 'updated' && notificationChanges(row).length)) found.push(row);
@@ -596,9 +654,9 @@
             before = data.length > 50 ? data[49].event_id : null;
             if (!before) break;
           }
-          let saved = 0;
-          try { saved = Number(localStorage.getItem(notificationKey())); } catch {}
-          notificationSeen = Math.max(notificationSeen, Number.isSafeInteger(saved) && saved > 0 ? saved : 0);
+          notificationSeen = Math.max(notificationSeen, readNotificationMarker() ?? (firstVisit ? newest : 0));
+          notificationInitialized = true;
+          try { localStorage.setItem(notificationKey(), String(notificationSeen)); } catch {}
           notificationEvents = found;
           notificationLimited = Boolean(before);
           notificationRevision = revision;
@@ -689,7 +747,7 @@
           void loadActivity();
         });
         byId('open-notifications').addEventListener('click', () => {
-          if (!isAdmin()) return;
+          if (!isAdmin() || !notificationEvents.some(row => row.event_id > notificationSeen)) return;
           byId('notifications-dialog').showModal();
           renderNotifications();
           void loadNotifications(true);
@@ -700,7 +758,9 @@
           if (!isAdmin() || !notificationEvents.length) return;
           notificationSeen = Math.max(notificationSeen, notificationEvents[0].event_id);
           try { localStorage.setItem(notificationKey(), String(notificationSeen)); } catch {}
+          byId('notifications-dialog').close();
           renderNotifications();
+          byId('refresh-orders').focus();
         });
         window.addEventListener('storage', event => {
           if (!isAdmin() || event.key !== notificationKey()) return;
