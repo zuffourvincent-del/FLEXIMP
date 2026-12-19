@@ -801,13 +801,28 @@
           if (current()) {mfaBusy=false;verify.disabled=false;}
         }
       }
+      function authenticatorQrSource(value) {
+        // Supabase emits a rectangle for every QR module; ordinary SVGs can exceed 80 KB.
+        if (typeof value !== 'string' || value.length > 512 * 1024) return '';
+        const prefix = /^data:image\/svg\+xml(?:;(?:utf-8|charset=utf-8))?,/i;
+        const wrapped = prefix.test(value);
+        let svg = value.replace(prefix, '').trim();
+        if (wrapped && /^%3c/i.test(svg)) {
+          try { svg = decodeURIComponent(svg); } catch { return ''; }
+        }
+        if (!/^(?:<\?xml\s[^>]*\?>\s*)?<svg(?:\s|>)/i.test(svg)) return '';
+        // Escape the document before using it as an image; never insert SVG markup into the DOM.
+        return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+      }
       function clearSetupFields() {
         byId('security-enroll-form').classList.add('hidden');
         byId('security-enroll-form').reset();
         byId('security-key').value = '';
         const qr = byId('security-qr');
+        qr.onload = qr.onerror = null;
         qr.removeAttribute('src');
         qr.classList.add('hidden');
+        byId('security-qr-help').textContent = '';
       }
       async function discardPending(factor) {
         if (!factor || factor.user !== activeUser || factor.ticket !== epoch) return;
@@ -872,17 +887,26 @@
           }
           pendingFactor=factor;
           const qr=byId('security-qr');
-          const svg=data.totp.qr_code;
-          // Load provider SVG as an image only. Do not insert it into the page as markup.
-          if(typeof svg==='string' && svg.length<=80000) {
-            if(svg.startsWith('data:image/svg+xml;utf-8,')) qr.src=svg;
-            else if(svg.startsWith('<svg')) qr.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
-            if(qr.hasAttribute('src')) qr.classList.remove('hidden');
+          const help=byId('security-qr-help'), source=authenticatorQrSource(data.totp.qr_code);
+          const manual='QR code unavailable. You can still add YDT using the manual setup key below.';
+          help.textContent=source ? 'Loading your private QR code…' : manual;
+          if(source) {
+            qr.onload=()=>{
+              if (!securityCurrent(req,ticket) || pendingFactor!==factor) return;
+              qr.classList.remove('hidden');
+              help.textContent='Scan this QR code in Google, Microsoft (Other account), or Proton Authenticator.';
+            };
+            qr.onerror=()=>{
+              if (!securityCurrent(req,ticket) || pendingFactor!==factor) return;
+              qr.classList.add('hidden');
+              help.textContent=manual;
+            };
+            qr.src=source;
           }
           byId('security-key').value=data.totp.secret;
           byId('security-enroll-form').classList.remove('hidden');
           button.classList.add('hidden');
-          msg.textContent='Add this key in your authenticator app, then enter the code below. Don’t share the setup key.';
+          msg.textContent='After adding YDT in your authenticator, enter the six-digit code below. Don’t share the QR code or setup key.';
         } catch {
           if(securityCurrent(req,ticket)) msg.textContent='Could not start setup. Your current sign-in is unchanged.';
         } finally {

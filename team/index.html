@@ -465,8 +465,9 @@
     <p id="security-summary" class="my-2 text-sm font-semibold text-slate-700"></p>
     <button id="security-enroll" type="button" class="hidden rounded bg-blue-700 px-3 py-2 font-semibold text-white">Set up authenticator</button>
     <form id="security-enroll-form" class="hidden mt-3 space-y-2">
-      <p class="text-sm">Scan the QR code. On the same phone, choose manual setup in your authenticator and enter the key below. Name the account YDT.</p>
-      <img id="security-qr" width="192" height="192" alt="Scan in your authenticator app" class="hidden">
+      <p id="security-qr-help" role="status" class="text-sm"></p>
+      <img id="security-qr" width="224" height="224" alt="Scan in your authenticator app" class="hidden bg-white" style="max-width:100%;height:auto">
+      <p class="text-sm">On the same phone, use the manual setup key below and name the account YDT.</p>
       <label for="security-key" class="block text-sm">Manual setup key (keep private)</label>
       <input id="security-key" readonly class="w-full rounded border border-slate-300 p-2" spellcheck="false" autocomplete="off">
       <label for="security-code" class="block text-sm">Six-digit code from your authenticator</label>
@@ -565,6 +566,6 @@
   <script src="cloud.js?v=20261218-mfa-pilot"></script>
     <script src="../assets/ydt-mobile.js?v=1"></script>
   <script src="../assets/ydt-safety.js?v=1"></script>
-  <script src="app.js?v=20261218-mfa-pilot"></script>
+  <script src="app.js?v=20261219-qr"></script>
 </body>
 </html>
