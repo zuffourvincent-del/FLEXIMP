@@ -26,6 +26,15 @@
     mfaEnroll: () => client.auth.mfa.enroll({factorType:'totp',issuer:'YDT',friendlyName:'YDT ' + new Date().toISOString().replace(/[^0-9]/g,'')}),
     mfaVerify: (factorId, code) => client.auth.mfa.challengeAndVerify({factorId,code}),
     mfaCancel: factorId => client.auth.mfa.unenroll({factorId}),
+    documents: (filters) => client.rpc('ydt_doc_list', filters),
+    documentChecklist: order => client.rpc('ydt_doc_checklist', {p_order:order}),
+    documentCounts: () => client.rpc('ydt_doc_counts'),
+    documentBegin: (details) => client.rpc('ydt_doc_begin', details),
+    documentFinish: id => client.rpc('ydt_doc_finish', {p_id:id}),
+    documentCancel: id => client.rpc('ydt_doc_cancel', {p_id:id}),
+    documentArchive: id => client.rpc('ydt_doc_archive', {p_id:id}),
+    documentUpload: (path,file,mime) => client.storage.from('ydt-order-documents').upload(path,file,{upsert:false,contentType:mime,cacheControl:'0'}),
+    documentDownload: path => client.storage.from('ydt-order-documents').download(path),
     load: () => client.rpc('fleximp_get_state'),
     save: (revision, orders) => client.rpc('fleximp_save_orders', {
       expected_revision: revision, proposed_orders: orders
@@ -39,3 +48,4 @@
     })
   };
 })();
+

@@ -129,7 +129,7 @@
           byId(id).disabled = !mayEdit();
         }
         for (const el of byId('orders-tbody').querySelectorAll('[data-action]')) {
-          el.disabled = ['history','split'].includes(el.dataset.action) ? !cloudRole : !mayEdit();
+          el.disabled = ['history','split','documents'].includes(el.dataset.action) ? !cloudRole : !mayEdit();
           if (el.dataset.action === 'delete') el.hidden = !isAdmin();
         }
         byId('order-form').querySelector('[type=submit]').disabled = !mayEdit();
@@ -148,6 +148,7 @@
         }
         const today = workDate();
         const wasAdmin = isAdmin();
+        const previousRole = cloudRole;
         const suppliedNames = Array.isArray(state.supplier_names) ? state.supplier_names : supplierDirectory;
         const nextNames = suppliedNames.filter(x => typeof x === 'string' && x.trim() && x.length <= 256);
         const suppliersChanged = nextNames.length !== supplierDirectory.length ||
@@ -159,6 +160,8 @@
         cloudRevision = state.revision;
         orders = state.orders;
         if (changed) renderAll();
+        if (previousRole && previousRole !== cloudRole) window.YDT_DOCUMENTS?.clear();
+        window.YDT_DOCUMENTS?.refreshCounts();
         controls();
         byId('workspace').classList.remove('hidden');
         byId('sign-in-screen').classList.add('hidden');
@@ -168,6 +171,7 @@
       }
 
       function lockWorkspace(message) {
+        window.YDT_DOCUMENTS?.clear();
         cloudRole = null;
         cloudRevision = null;
         orders = [];
@@ -1584,6 +1588,7 @@
               </td>
               <td class="py-2 px-1 text-right whitespace-nowrap">
                 <button type="button" data-action="split" data-id="${escapeHTML(o.id)}" aria-label="Shipments for ${escapeHTML(o.ypo)}" class="mr-1.5 text-xs font-semibold text-blue-700 underline">Shipments${o.split ? ' (' + o.split.legs.length + ')' : ''}</button>
+                <button type="button" data-action="documents" data-id="${escapeHTML(o.id)}" class="mr-1.5 text-xs font-semibold text-blue-700 underline">Documents</button>
                 ${o.split ? `<small data-split-display>${kg(balance(o.split).open)} outstanding</small>` : ''}
                 ${teamAdditions ? `<button type="button" data-action="history" data-id="${escapeHTML(o.id)}" class="mr-1.5 text-[11px] font-medium text-blue-700">History</button>` : ''}
                 <button type="button" data-action="edit" data-id="${escapeHTML(o.id)}" class="text-[11px] text-blue-600 hover:text-blue-800 font-medium mr-1.5">Edit</button>
@@ -1593,6 +1598,7 @@
           `;
         }).join('');
         controls();
+        window.YDT_DOCUMENTS?.paintCounts();
       }
 
       function renderAll() {
@@ -1706,6 +1712,10 @@
         return value;
       }
 
+      window.YDT_DOCUMENTS = window.createYDTDocuments({
+        cloud, getOrders: () => orders, getRole: () => mfaReady && activeUser ? cloudRole : null,
+        getEpoch: () => epoch, onError: showToast
+      });
       document.getElementById('btn-add-import').addEventListener('click', () => openModal(null));
       document.getElementById('btn-close-modal').addEventListener('click', closeModal);
       document.getElementById('btn-cancel-modal').addEventListener('click', closeModal);
@@ -1841,6 +1851,7 @@
         if (!button || !cloudRole) return;
         const order = orders.find(x => x.id === button.dataset.id);
         if (!order) return;
+        if (button.dataset.action === 'documents') { window.YDT_DOCUMENTS?.open(order.id); return; }
         if (button.dataset.action === 'history') { await openHistory(order); return; }
         if (button.dataset.action === 'split') { openSplit(order); return; }
         if (!mayEdit()) return;
@@ -1945,3 +1956,4 @@
       renderAll();
       startCloud();
     })();
+

@@ -7,7 +7,7 @@
   <title>YDT - Yarn Delivery Tracking | Flexknit</title>
   <link rel="stylesheet" href="assets/tailwind.css">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://wnqcsgxuqapmuzxazsdm.supabase.co; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://wnqcsgxuqapmuzxazsdm.supabase.co; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'self'">
   <style>
     body {
       font-family: 'Inter', system-ui, -apple-system, sans-serif;
@@ -20,6 +20,20 @@
     }
     [data-team-addition][hidden] { display: none !important; }
     .work-pill { display: inline-block; margin: 0 .2rem .15rem 0; border-radius: .375rem; background: #fef3c7; color: #78350f; padding: .125rem .3rem; font-size: .7rem; line-height: 1.2; }
+    #documents-dialog { width:min(96vw,72rem); max-height:90dvh; overflow:auto; }
+    #documents-dialog [hidden] { display:none!important; }
+    #documents-dialog label { display:flex; flex-direction:column; gap:.2rem; font-size:.8rem; font-weight:600; min-width:0; }
+    #documents-dialog input,#documents-dialog select { border:1px solid #cbd5e1; border-radius:.4rem; padding:.45rem; font-size:.9rem; max-width:100%; min-width:0; }
+    #documents-dialog button { border:1px solid #cbd5e1; border-radius:.4rem; padding:.4rem .65rem; font-weight:600; font-size:.85rem; }
+    #documents-dialog button:disabled { opacity:.5; cursor:not-allowed; }
+    #documents-dialog .doc-primary { background:#1d4ed8;color:white;border-color:#1d4ed8; }
+    .doc-grid { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.65rem; }
+    .doc-row { display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,.8fr);gap:.5rem;padding:.8rem 0;border-bottom:1px solid #e2e8f0; overflow-wrap:anywhere; }
+    .doc-row button { margin:.15rem; }
+    .doc-muted { color:#64748b;font-size:.78rem; }
+    .doc-check { display:inline-block;padding:.2rem .4rem;margin:.15rem;border-radius:.3rem;background:#f1f5f9;font-size:.75rem; }
+    .doc-check.present { background:#dcfce7;color:#14532d; }
+    @media(max-width:640px) { .doc-grid,.doc-row { grid-template-columns:1fr; } #documents-dialog { padding:.8rem; } }
     .work-dialog { width: min(94vw, 36rem); max-height: 86vh; overflow: auto; margin: auto; }
     #split-dialog { width:min(94vw,66rem); }
     .split-totals { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.55rem; }
@@ -126,6 +140,7 @@
         <button id="btn-fullscreen" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-medium transition" title="Toggle Fullscreen">
           <i data-lucide="maximize-2" class="w-4 h-4"></i>
         </button>
+        <button id="open-documents" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-semibold text-blue-700">📁 Documents</button>
         <button id="btn-add-import" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-medium transition">
           <i data-lucide="plus" class="w-4 h-4"></i>
           <span>Add Order</span>
@@ -549,6 +564,35 @@
       <p id="split-message" role="status" class="my-2 text-sm text-slate-700"></p>
     </form>
   </dialog>
+  <dialog id="documents-dialog" aria-labelledby="documents-title" class="work-dialog rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+    <div class="flex items-center justify-between gap-3 mb-3">
+      <h2 id="documents-title" class="text-lg font-bold work-wrap">YDT Document Center</h2>
+      <button type="button" id="documents-close">Close</button>
+    </div>
+    <p class="text-sm text-slate-600 mb-3">Private, shared order documents. Search filenames, YPO, supplier, document type, shipment reference and date. File contents are not indexed yet.</p>
+    <form id="documents-search-form" class="doc-grid mb-3">
+      <label>Search documents<input id="documents-search" maxlength="160" type="search" placeholder="YPO / BL / supplier / filename"></label>
+      <label>Document type<select id="documents-filter"><option value="">All types</option></select></label>
+      <div class="flex gap-2 items-end flex-wrap"><button type="submit" class="doc-primary">Search</button><button type="button" id="documents-refresh">Refresh</button></div>
+    </form>
+    <label id="documents-archive-label" hidden><span><input type="checkbox" id="documents-archived"> Include archived files (Admin)</span></label>
+    <section id="documents-checklist" class="my-2" hidden><h3 class="text-sm font-bold">Document checklist (received / not uploaded)</h3><p class="doc-muted">Requirements vary by shipment; this is not customs or bank clearance.</p><div id="documents-checks"></div></section>
+    <details id="documents-upload-box" class="my-3 rounded-lg border border-slate-200 p-3" hidden>
+      <summary class="font-semibold text-blue-700 cursor-pointer">+ Upload document / new version</summary>
+      <form id="documents-upload-form" class="doc-grid mt-3">
+        <label>Order<select id="document-order" required></select></label>
+        <label>Shipment (optional)<select id="document-shipment"></select></label>
+        <label>Document type<select id="document-category" required></select></label>
+        <label>Reference (BL, AWB, invoice, etc.)<input id="document-reference" maxlength="160"></label>
+        <label>File (maximum 10 MB)<input id="document-file" type="file" required accept=".pdf,.jpg,.jpeg,.png,.xlsx,.docx"></label>
+        <div class="flex flex-wrap items-end gap-2"><button class="doc-primary" type="submit" id="document-upload">Upload</button><button type="button" id="document-cancel-version" hidden>Cancel version</button></div>
+        <p id="document-version-label" class="doc-muted" hidden></p>
+      </form>
+    </details>
+    <p id="documents-message" role="status" class="my-3 text-sm text-slate-700"></p>
+    <section id="documents-list"></section>
+    <button type="button" id="documents-more" hidden class="mt-3">More results</button>
+  </dialog>
   <dialog id="history-dialog" aria-labelledby="history-title" class="work-dialog rounded-xl border border-slate-200 bg-white p-5 shadow-xl backdrop:bg-slate-900/50">
     <div class="mb-3 flex items-center justify-between gap-3">
       <h2 id="history-title" class="text-lg font-bold work-wrap">Order history</h2>
@@ -563,9 +607,11 @@
   <script src="assets/xlsx.js"></script>
   <script src="assets/lucide.js"></script>
   <script src="config.js?v=a8fb4c0d41e7"></script>
-  <script src="cloud.js?v=20261218-mfa-pilot"></script>
+  <script src="cloud.js?v=20261223-documents"></script>
     <script src="../assets/ydt-mobile.js?v=1"></script>
   <script src="../assets/ydt-safety.js?v=1"></script>
-  <script src="app.js?v=20261219-qr"></script>
+  <script src="documents.js?v=20261223"></script>
+  <script src="app.js?v=20261223-documents"></script>
 </body>
 </html>
+
