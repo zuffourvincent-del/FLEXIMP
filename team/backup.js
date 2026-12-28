@@ -1,25 +1,44 @@
 (() => {
   'use strict';
   const enc=new TextEncoder(), dec=new TextDecoder('utf-8',{fatal:true});
-  const magic=enc.encode('YDTBACK1'), maxBytes=64*1024*1024, maxFile=112*1024*1024;
+  const magicV1=enc.encode('YDTBACK1'), magicV2=enc.encode('YDTBACK2');
+  const maxBytes=64*1024*1024, maxFile=112*1024*1024, maxPlain=112*1024*1024;
   const iterations=600000, hex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
   async function key(pass,salt){
     const raw=await crypto.subtle.importKey('raw',enc.encode(pass),'PBKDF2',false,['deriveKey']);
     return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations,hash:'SHA-256'},raw,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
   }
+  // Limit inflated size as well as the encrypted file size. Compression happens
+  // locally before encryption; archives remain authenticated by AES-GCM.
+  async function gzipTransform(input,mode,limit){
+    const C=mode==='compress'?window.CompressionStream||globalThis.CompressionStream:window.DecompressionStream||globalThis.DecompressionStream;
+    if(typeof C!=='function')throw Error('This browser does not support compressed backups. Use a current Chrome, Edge, Firefox or Safari.');
+    const reader=new Blob([input]).stream().pipeThrough(new C('gzip')).getReader(), chunks=[];
+    let total=0;
+    try{
+      while(true){const {done,value}=await reader.read();if(done)break;
+        total+=value.byteLength;if(total>limit){await reader.cancel();throw Error('Backup exceeds the safe decompressed size limit.');}chunks.push(value);}
+    }finally{reader.releaseLock();}
+    return new Blob(chunks).arrayBuffer();
+  }
   async function encrypt(payload,pass){
+    const plaintext=enc.encode(JSON.stringify(payload));
+    if(plaintext.byteLength>maxPlain)throw Error('Backup exceeds the safe browser size limit.');
+    const compressed=await gzipTransform(plaintext,'compress',maxFile-52);
     const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
-    const header=new Uint8Array(36);header.set(magic);header.set(salt,8);header.set(iv,24);
-    const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:header},await key(pass,salt),enc.encode(JSON.stringify(payload)));
+    const header=new Uint8Array(36);header.set(magicV2);header.set(salt,8);header.set(iv,24);
+    const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:header},await key(pass,salt),compressed);
     return new Blob([header,encrypted],{type:'application/octet-stream'});
   }
   async function decrypt(blob,pass){
     if(blob.size<52||blob.size>maxFile)throw Error('Invalid or oversized backup file.');
     const buf=new Uint8Array(await blob.arrayBuffer()),header=buf.slice(0,36);
-    if(!magic.every((b,i)=>header[i]===b))throw Error('This is not a YDT encrypted recovery file.');
+    const legacy=magicV1.every((b,i)=>header[i]===b),compressed=magicV2.every((b,i)=>header[i]===b);
+    if(!legacy&&!compressed)throw Error('This is not a YDT encrypted recovery file.');
     let raw;
     try{raw=await crypto.subtle.decrypt({name:'AES-GCM',iv:header.slice(24),additionalData:header},await key(pass,header.slice(8,24)),buf.slice(36));}
     catch{throw Error('Wrong passphrase, or backup file damaged.');}
+    if(compressed)raw=await gzipTransform(raw,'decompress',maxPlain);
     return JSON.parse(dec.decode(raw));
   }
   function base64(bytes){let s='';for(let i=0;i<bytes.length;i+=24576)s+=String.fromCharCode(...bytes.subarray(i,i+24576));return btoa(s);}
@@ -47,10 +66,10 @@
   const panel=document.createElement('dialog');panel.className='work-dialog rounded-xl border border-slate-200 bg-white p-5 shadow-xl backdrop:bg-slate-900/50';
   panel.setAttribute('aria-labelledby','ydt-backup-title');
   panel.innerHTML=`<div class="flex items-center justify-between gap-2"><h2 id="ydt-backup-title" class="text-lg font-bold">Secure backup &amp; recovery</h2><button id="ydt-backup-close" type="button" class="rounded border px-3 py-2">Close</button></div>
-  <p class="my-3 text-sm">Export a complete snapshot of orders, finalized document versions (including archived files), supplier directory and order audit trail. Files are encrypted locally. Store the backup and its separate passphrase in your approved company storage. No password or account credentials are included.</p>
+  <p class="my-3 text-sm">Export a complete snapshot of orders, finalized document versions (including archived files), supplier directory and order audit trail. Files are compressed and encrypted locally. Older YDT recovery files remain readable. Store the backup and its separate passphrase in your approved company storage. No password or account credentials are included.</p>
   <label class="block text-sm font-semibold" for="ydt-backup-pass">Recovery passphrase (at least 16 characters)</label><input id="ydt-backup-pass" type="password" autocomplete="new-password" maxlength="256" class="w-full rounded border p-2">
   <label class="mt-2 block text-sm font-semibold" for="ydt-backup-confirm">Confirm passphrase for export</label><input id="ydt-backup-confirm" type="password" autocomplete="new-password" maxlength="256" class="w-full rounded border p-2">
-  <button id="ydt-backup-export" type="button" class="my-3 rounded bg-blue-700 px-3 py-2 text-sm font-semibold text-white">Download encrypted backup</button>
+  <button id="ydt-backup-export" type="button" class="my-3 rounded bg-blue-700 px-3 py-2 text-sm font-semibold text-white">Download compressed backup</button>
   <div class="border-t pt-3"><label for="ydt-backup-file" class="text-sm font-semibold">Verify recovery file (read-only)</label><input id="ydt-backup-file" type="file" accept=".ydtbackup" class="my-2 block max-w-full text-sm"><button id="ydt-backup-preview" type="button" class="rounded border px-3 py-2 text-sm font-semibold">Verify &amp; preview</button></div>
   <p id="ydt-backup-message" role="status" aria-live="polite" class="mt-3 whitespace-pre-wrap text-sm"></p><p class="mt-2 text-xs text-slate-600">Browser backups support up to 64 MB of finalized documents. Unfinished uploads are excluded and reported. Preview validates the archive, not a live restore. An off-site automated backup and isolated restore require a separate protected destination.</p>`;
   document.body.append(panel);
@@ -79,12 +98,12 @@
       if(!(blob instanceof Blob)||blob.size!==d.size_bytes)throw Error('Document missing or incomplete: '+d.filename);
       const bytes=new Uint8Array(await blob.arrayBuffer());files.push({id:d.id,sha256:await digest(bytes),content:base64(bytes)});
     }
-    const p={...manifest,files}, verified=await verify(p,()=>check(t));msg('Encrypting and verifying archive…');
+    const p={...manifest,files}, verified=await verify(p,()=>check(t));msg('Compressing, encrypting and verifying archive…');
     const blob=await encrypt(p,pass);check(t);
     const recovered=await decrypt(blob,pass);await verify(recovered,()=>check(t));check(t);
     const state=await must(cloud.load());check(t);if(state?.role!=='admin')throw Error('Admin permission required.'); // Recheck role before delivery.
     const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='YDT-recovery-'+new Date().toISOString().replace(/[:.]/g,'-')+'.ydtbackup';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
-    msg('Encrypted backup verified and downloaded: '+verified.orders+' orders, '+verified.documents+' documents, '+verified.audit+' audit events.'+(p.pending_count?' Unfinished uploads excluded: '+p.pending_count+'.':''));
+    msg('Compressed and encrypted backup verified and downloaded ('+(blob.size/1048576).toFixed(2)+' MB): '+verified.orders+' orders, '+verified.documents+' documents, '+verified.audit+' audit events.'+(p.pending_count?' Unfinished uploads excluded: '+p.pending_count+'.':''));
   });
   $('ydt-backup-preview').onclick=()=>void run(async t=>{
     const file=$('ydt-backup-file').files[0],pass=$('ydt-backup-pass').value;if(!file||!pass)throw Error('Select a recovery file and enter its passphrase.');
