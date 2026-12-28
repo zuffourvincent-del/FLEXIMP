@@ -20,6 +20,21 @@
     }
     [data-team-addition][hidden] { display: none !important; }
     .work-pill { display: inline-block; margin: 0 .2rem .15rem 0; border-radius: .375rem; background: #fef3c7; color: #78350f; padding: .125rem .3rem; font-size: .7rem; line-height: 1.2; }
+    .work-pill.work-red { background:#fee2e2; color:#991b1b; }
+    .work-pill.work-amber { background:#fef3c7; color:#78350f; }
+    .dashboard-heading { display:flex; align-items:start; justify-content:space-between; gap:.6rem; flex-wrap:wrap; margin-bottom:.6rem; }
+    .dashboard-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(135px,1fr)); gap:.55rem; }
+    .dashboard-card { min-width:0; border-radius:.55rem; border:1px solid #cbd5e1; text-align:left; background:#f8fafc; padding:.65rem .7rem; color:#334155; }
+    .dashboard-card span,.dashboard-card small { display:block; overflow-wrap:anywhere; font-size:.75rem; }
+    .dashboard-card strong { display:block; font-size:1.25rem; line-height:1.45; overflow-wrap:anywhere; color:#0f172a; }
+    .dashboard-card.red { border-color:#fecaca; background:#fff1f2; color:#991b1b; }
+    .dashboard-card.amber { border-color:#fde68a; background:#fffbeb; color:#92400e; }
+    .dashboard-card.red strong { color:#991b1b; }
+    .dashboard-card.amber strong { color:#92400e; }
+    button.dashboard-card[aria-pressed="true"] { outline:2px solid #1d4ed8; outline-offset:1px; }
+    button.dashboard-card:focus-visible { outline:3px solid #1d4ed8; outline-offset:2px; }
+    button.dashboard-card:disabled { opacity:.5; cursor:not-allowed; }
+    @media(max-width:480px) { .dashboard-grid {grid-template-columns:repeat(2,minmax(0,1fr))} .dashboard-card {padding:.5rem} }
     #documents-dialog { width:min(96vw,72rem); max-height:90dvh; overflow:auto; }
     #documents-dialog [hidden] { display:none!important; }
     #documents-dialog label { display:flex; flex-direction:column; gap:.2rem; font-size:.8rem; font-weight:600; min-width:0; }
@@ -205,14 +220,34 @@
     </section>
 
     <section aria-labelledby="attention-heading" class="rounded-xl border border-slate-200 bg-white p-3">
-      <h2 id="attention-heading" class="font-semibold">Needs attention <span id="attention-count" class="text-blue-700"></span></h2>
-      <p class="my-2 text-sm text-slate-600">Overdue shipment dates and unpaid orders<span data-team-addition hidden>, plus open orders missing an owner or next action</span>.</p>
-      <label for="filter-attention" class="text-sm font-medium">Show</label>
+      <div class="dashboard-heading"><div>
+        <h2 id="attention-heading" class="font-semibold">Logistics control dashboard <span id="attention-count" class="text-blue-700"></span></h2>
+        <p class="my-1 text-sm text-slate-600">Click a card to focus orders. Ready dates are targets to confirm, not proof of availability.</p>
+      </div><div><label for="filter-attention" class="text-sm font-medium">Show</label>
       <select id="filter-attention" class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm">
         <option value="all">All orders</option><option value="any">Needs attention</option>
-        <option value="late">Overdue shipments</option><option value="unpaid">Unpaid orders</option>
-        <option value="missing" data-team-addition hidden>Missing follow-up</option>
-      </select>
+        <option value="late">Overdue shipments</option>
+        <option value="due">Due next 7 days</option>
+        <option value="ready">Ready date passed</option>
+        <option value="unplanned">Schedule missing</option>
+        <option value="docs">BL/AWB not filed</option>
+        <option value="unpaid">Unpaid orders</option>
+        <option value="missing" data-team-addition hidden>Follow-up missing</option>
+        <option value="origin">Origin unknown</option>
+      </select></div></div>
+      <div id="dashboard-grid" class="dashboard-grid">
+        <button type="button" class="dashboard-card red" data-attention-filter="late" aria-pressed="false"><span>Overdue shipments</span><strong>0</strong></button>
+        <button type="button" class="dashboard-card amber" data-attention-filter="due" aria-pressed="false"><span>Due next 7 days</span><strong>0</strong></button>
+        <button type="button" class="dashboard-card amber" data-attention-filter="ready" aria-pressed="false"><span>Ready date passed</span><strong>0</strong></button>
+        <button type="button" class="dashboard-card amber" data-attention-filter="unplanned" aria-pressed="false"><span>Schedule missing</span><strong>0</strong></button>
+        <button type="button" class="dashboard-card amber" data-attention-filter="docs" aria-pressed="false"><span>BL/AWB not filed</span><strong>0</strong></button>
+        <button type="button" class="dashboard-card amber" data-attention-filter="unpaid" aria-pressed="false"><span>Unpaid orders</span><strong>0</strong></button>
+        <button type="button" class="dashboard-card amber" data-attention-filter="missing" aria-pressed="false" data-team-addition hidden><span>Follow-up missing</span><strong>0</strong></button>
+        <button type="button" class="dashboard-card amber" data-attention-filter="origin" aria-pressed="false"><span>Origin unknown</span><strong>0</strong></button>
+        <div class="dashboard-card neutral"><span>Outstanding quantity</span><strong id="dashboard-outstanding">—</strong><small id="dashboard-outstanding-note"></small></div>
+      </div>
+      <p id="dashboard-doc-note" class="my-1 text-xs text-slate-500" aria-live="polite">Document status unavailable; no assumption made.</p>
+      <p class="text-xs text-slate-500">Counts cover all orders; one order can have multiple flags. Follow-up owner and next action are shown in the order row.</p>
     </section>
 
     <!-- Transit Time Legend -->
@@ -302,9 +337,9 @@
             </select>
           </div>
           <div>
-            <label class="block text-xs font-medium text-slate-700 mb-1">Origin *</label>
-            <select id="f-origin" required class="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
-              <option value="">Select origin</option>
+            <label class="block text-xs font-medium text-slate-700 mb-1">Origin</label>
+            <select id="f-origin" class="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="">Unknown / to confirm</option>
               <option value="CN">CN (38d)</option>
               <option value="MU">MU (3d)</option>
               <option value="IT">IT (42d)</option>
@@ -332,12 +367,12 @@
 
         <div class="grid grid-cols-1 sm:grid-cols-5 gap-3">
           <div>
-            <label class="block text-xs font-medium text-slate-700 mb-1">ETD *</label>
-            <input id="f-etd" required type="date" class="w-full px-2.5 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            <label class="block text-xs font-medium text-slate-700 mb-1">ETD</label>
+            <input id="f-etd" type="date" class="w-full px-2.5 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
           </div>
           <div>
-            <label class="block text-xs font-medium text-slate-700 mb-1">ETA *</label>
-            <input id="f-eta" required type="date" class="w-full px-2.5 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            <label class="block text-xs font-medium text-slate-700 mb-1">ETA</label>
+            <input id="f-eta" type="date" class="w-full px-2.5 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
           </div>
           <div>
             <label class="block text-xs font-medium text-slate-700 mb-1">In House</label>
@@ -607,11 +642,12 @@
   <script src="assets/xlsx.js"></script>
   <script src="assets/lucide.js"></script>
   <script src="config.js?v=a8fb4c0d41e7"></script>
-  <script src="cloud.js?v=20261223-documents"></script>
+  <script src="cloud.js?v=20261228-maintenance"></script>
     <script src="../assets/ydt-mobile.js?v=1"></script>
   <script src="../assets/ydt-safety.js?v=1"></script>
-  <script src="documents.js?v=20261223"></script>
-  <script src="app.js?v=20261223-documents"></script>
+  <script src="documents.js?v=20261228"></script>
+  <script src="app.js?v=20261228-maintenance"></script>
+  <script src="backup.js?v=20261228"></script>
 </body>
 </html>
 

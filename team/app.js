@@ -10,7 +10,7 @@
         'Bad Weather': { type: 'select', options: [2, 3, 4], defaultDays: 3 }
       };
       const TRANSIT_DAYS = { CN: 38, MU: 3, IT: 42, UK: 40, IN: 35 };
-      const SUPPLIER_ORIGIN = Object.create(null);
+
       const CARRIERS_BY_MODE = {
         SEA: ['MSC', 'MSK', 'CMA', 'PIL', 'UAFL'],
         AIR: ['AF', 'MK', 'TK', 'EK', 'ET', 'SS', 'UU', 'KE', '4Z'],
@@ -47,6 +47,7 @@
       let supplierDirectory = [];
       let orders = [], historyRequest = 0, inviteRequest = 0, inviting = false, inviteReady = false;
       let attentionDate = '';
+      let transportSummary = null, transportReq = 0, transportBusy = false, transportCheckedAt = 0;
       let splitDraft = null, splitDirty = false;
       const splitKg = new Intl.NumberFormat('en', {maximumFractionDigits:3});
       const kg = grams => splitKg.format(grams / 1000) + ' kg';
@@ -96,18 +97,97 @@
         return [parts.year, parts.month, parts.day].join('-');
       }
 
+      const validMilestone = value => { try { return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && importDate(value) === value; } catch { return false; } };
       function attention(order, today) {
         const delivered = shipmentStatus(order) === 'Delivered';
-        const dates = order.split ? order.split.legs.flatMap(leg =>
-          leg.shippedGrams && leg.receivedGrams === leg.shippedGrams ? [] :
-            leg.shippedGrams ? [leg.eta] : [leg.etd,leg.eta]) : order.status === 'In Production' ? [order.etd, order.eta, order.inHouse] : [order.eta, order.inHouse];
+        const openLegs = order.split ? order.split.legs.filter(leg => !leg.shippedGrams || leg.receivedGrams < leg.shippedGrams) : [];
+        const unshipped = !delivered && (order.split ? balance(order.split).unshipped > 0 : order.status === 'In Production');
+        const milestones = delivered ? [] : [
+          ['In House', order.inHouse],
+          ...(order.split ? openLegs.flatMap(leg =>
+            leg.shippedGrams ? [['ETA', leg.eta]] : [['ETD', leg.etd], ['ETA', leg.eta]]) :
+            [...(order.status === 'In Production' ? [['ETD', order.etd]] : []), ['ETA', order.eta]])
+        ];
+        const dates = milestones.map(([,date]) => date).filter(validMilestone);
+        const dueBy = addDays(today,7);
+        const summary = transportSummary && Object.hasOwn(transportSummary,order.id) ? transportSummary[order.id] : null;
         return {
-          late: !delivered && dates.some(date => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && date < today),
+          late: dates.some(date => date < today),
+          due: dates.some(date => date >= today && date <= dueBy) || (unshipped && validMilestone(order.readyDate) && order.readyDate >= today && order.readyDate <= dueBy),
+          // Ready Date is a supplier target, not a receipt-confirmation field.
+          ready: unshipped && validMilestone(order.readyDate) && order.readyDate < today,
+          unplanned: !delivered && (order.split ?
+            (balance(order.split).unshipped > 0 && !openLegs.some(leg => leg.shippedGrams === 0)) ||
+            openLegs.some(leg => (!leg.shippedGrams && !validMilestone(leg.etd)) || !validMilestone(leg.eta)) :
+            (order.status === 'In Production' && !validMilestone(order.etd)) || !validMilestone(order.eta)),
+          docs: Boolean(summary?.missingTransport) && (order.split ? order.split.legs.length > 0 :
+            order.status !== 'In Production' || (validMilestone(order.etd) && order.etd <= today)),
           unpaid: order.paid === 'Pending',
-          missing: teamAdditions && !delivered && (!String(order.followUpOwner ?? '').trim() || !String(order.nextAction ?? '').trim())
+          missing: teamAdditions && !delivered && (!String(order.followUpOwner ?? '').trim() || !String(order.nextAction ?? '').trim()),
+          origin: !delivered && !String(order.origin ?? '').trim()
         };
       }
-      const attentionLabels = {late: 'Overdue', unpaid: 'Unpaid', missing: 'Follow-up missing'};
+      const attentionLabels = {late:'Overdue',due:'Due in 7 days',ready:'Ready date passed – confirm',unplanned:'Schedule missing',docs:'BL/AWB not filed',unpaid:'Unpaid',missing:'Follow-up missing',origin:'Origin unknown'};
+      const dashboardKeys = ['late','due','ready','unplanned','docs','unpaid','missing','origin'];
+      function clearTransportSummary() {
+        transportReq++;
+        transportSummary=null;
+        transportBusy=false;
+        transportCheckedAt=0;
+      }
+      async function refreshTransportSummary(force=false) {
+        if (!cloudRole || !cloud?.documentTransportSummary || transportBusy ||
+          (!force && transportCheckedAt && Date.now()-transportCheckedAt<14000)) return;
+        const ticket=epoch, rev=cloudRevision, role=cloudRole, request=++transportReq;
+        transportBusy=true; transportCheckedAt=Date.now();
+        try {
+          const {data,error}=await cloud.documentTransportSummary();
+          if (ticket!==epoch || rev!==cloudRevision || role!==cloudRole || request!==transportReq) return;
+          if (error || !data || Array.isArray(data) || typeof data!=='object') throw Error('Document status unavailable');
+          const changed=JSON.stringify(transportSummary)!==JSON.stringify(data);
+          transportSummary=data;
+          if (changed) {
+            renderDashboard(workDate());
+            if (!byId('orders-tbody').contains(document.activeElement)) renderTable();
+          }
+        } catch {
+          if (ticket===epoch && rev===cloudRevision && role===cloudRole && request===transportReq) {
+            transportSummary=null;
+            if(byId('filter-attention').value==='docs') byId('filter-attention').value='all';
+            renderDashboard(workDate());
+            if (!byId('orders-tbody').contains(document.activeElement)) renderTable();
+          }
+        } finally {
+          if (request===transportReq) transportBusy=false;
+        }
+      }
+      function renderDashboard(today) {
+        const flags=orders.map(order=>attention(order,today));
+        const counts=Object.fromEntries(dashboardKeys.map(key=>[key,flags.filter(f=>f[key]).length]));
+        const total=flags.filter(f=>Object.values(f).some(Boolean)).length;
+        byId('attention-count').textContent=total?'('+total+')':'';
+        const filtered=byId('filter-attention').value;
+        for(const button of byId('dashboard-grid').querySelectorAll('[data-attention-filter]')) {
+          const key=button.dataset.attentionFilter;
+          const available=key!=='docs'||Boolean(transportSummary);
+          button.disabled=!available;
+          button.setAttribute('aria-pressed',String(key===filtered));
+          button.querySelector('strong').textContent=available?String(counts[key]??0):'—';
+        }
+        const tracked=orders.filter(x=>Boolean(x.split)), pending=tracked.reduce((sum,x)=>sum+balance(x.split).open,0);
+        byId('dashboard-outstanding').textContent=tracked.length?kg(pending):'—';
+        byId('dashboard-outstanding-note').textContent=tracked.length?tracked.length+' order(s) with weight tracking':'No orders with weight tracking';
+        byId('dashboard-doc-note').textContent=transportSummary?'Document receipt only; not release or clearance.':'Document status unavailable; no assumption made.';
+        byId('filter-attention').querySelector('[value="docs"]').disabled=!transportSummary;
+      }
+      byId('dashboard-grid').addEventListener('click',event=>{
+        const button=event.target.closest('[data-attention-filter]');
+        if (!button || button.disabled || !cloudRole) return;
+        const filter=byId('filter-attention');
+        filter.value=filter.value===button.dataset.attentionFilter?'all':button.dataset.attentionFilter;
+        renderTable();
+      });
+      window.addEventListener('ydt-documents-changed',()=>void refreshTransportSummary(true));
 
       function controls() {
         byId('role-label').textContent = cloudRole ? cloudRole[0].toUpperCase() + cloudRole.slice(1) : '';
@@ -155,6 +235,10 @@
           nextNames.some((name, i) => name !== supplierDirectory[i]);
         supplierDirectory = nextNames;
         const changed = suppliersChanged || cloudRevision !== state.revision || cloudRole !== state.role || attentionDate !== today;
+        if (cloudRevision !== state.revision || cloudRole !== state.role) {
+          clearTransportSummary();
+          if (byId('filter-attention').value==='docs') byId('filter-attention').value='all';
+        }
         attentionDate = today;
         cloudRole = state.role;
         cloudRevision = state.revision;
@@ -162,6 +246,7 @@
         if (changed) renderAll();
         if (previousRole && previousRole !== cloudRole) window.YDT_DOCUMENTS?.clear();
         window.YDT_DOCUMENTS?.refreshCounts();
+        void refreshTransportSummary();
         controls();
         byId('workspace').classList.remove('hidden');
         byId('sign-in-screen').classList.add('hidden');
@@ -174,6 +259,7 @@
         window.YDT_DOCUMENTS?.clear();
         cloudRole = null;
         cloudRevision = null;
+        clearTransportSummary();
         orders = [];
         supplierDirectory = [];
         unsavedOrders = null;
@@ -1412,13 +1498,7 @@
         const extra = supplierDirectory.filter(x => !existing.has(x.trim().replace(/\s+/g,' ').toLowerCase()));
         return [...new Set([...fromOrders,...extra])].sort((a,b) => a.localeCompare(b));
       }
-      function knownSupplierOrigin(name) {
-        const key = name.trim().replace(/\s+/g,' ').toLowerCase();
-        if (!key || name === '__NEW__') return '';
-        const observed = new Set(orders.filter(o => o.supplier?.trim().replace(/\s+/g,' ').toLowerCase() === key)
-          .map(o => o.origin).filter(x => x && x !== 'OTHER'));
-        return observed.size === 1 ? [...observed][0] : '';
-      }
+
 
       function populateSupplierDropdowns(selectedValue) {
         const list = getSuppliersList();
@@ -1468,9 +1548,9 @@
       }
 
       function renderKPIs() {
-        const sea = orders.filter(o => o.mode === 'SEA').length;
-        const air = orders.filter(o => o.mode === 'AIR').length;
-        const courier = orders.filter(o => o.mode === 'COU').length;
+        // Count actual split modes from legs; unscheduled split orders have no booked mode.
+        const byMode = mode => orders.filter(o => o.split ? o.split.legs.some(leg => leg.mode === mode) : o.mode === mode).length;
+        const sea = byMode('SEA'), air = byMode('AIR'), courier = byMode('COU');
         const active = orders.filter(o => o.split ? balance(o.split).shipped > balance(o.split).received :
           o.status === 'In Transit' || o.status === 'Customs / Port').length;
         document.getElementById('kpi-total').textContent = orders.length;
@@ -1480,8 +1560,7 @@
 
       function renderTable() {
         const rows = getFiltered(), today = workDate();
-        const count = orders.filter(order => Object.values(attention(order,today)).some(Boolean)).length;
-        byId('attention-count').textContent = count ? '(' + count + ')' : '';
+        renderDashboard(today);
         const tbody = document.getElementById('orders-tbody');
         const empty = document.getElementById('orders-empty');
 
@@ -1525,21 +1604,21 @@
                 <div class="text-[11px] font-medium text-slate-800">${escapeHTML(o.buyer || '—')}</div>
               </td>
               <td class="py-2 px-1 whitespace-nowrap">
-                ${o.split ? `<span title="See modes in Shipments">${escapeHTML([...new Set(o.split.legs.map(leg => leg.mode))].join(" / ") || "By shipment")}</span>` : `<select data-action="ship-mode" data-id="${escapeHTML(o.id)}" class="text-[11px] font-semibold px-1 py-1 rounded-md border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+                ${o.split ? `<span title="See modes in Shipments">${escapeHTML([...new Set(o.split.legs.map(leg => leg.mode))].join(" / ") || "Not scheduled")}</span>` : `<select data-action="ship-mode" data-id="${escapeHTML(o.id)}" class="text-[11px] font-semibold px-1 py-1 rounded-md border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
                   <option value="SEA" ${o.mode === 'SEA' ? 'selected' : ''}>SEA</option>
                   <option value="AIR" ${o.mode === 'AIR' ? 'selected' : ''}>AIR</option>
                   <option value="COU" ${o.mode === 'COU' ? 'selected' : ''}>COU</option>
                 </select>`}
               </td>
               <td class="py-2 px-1 whitespace-nowrap">
-                ${o.split ? `<span title="See dates in Shipments">By shipment</span>` : `<div class="relative inline-flex items-center justify-between gap-1 px-1.5 py-1 rounded border border-slate-200 bg-white text-[11px] text-slate-700 w-[76px] hover:border-blue-400">
+                ${o.split ? `<span title="See dates in Shipments">${o.split.legs.some(leg=>validMilestone(leg.etd))?'By shipment':'Not scheduled'}</span>` : `<div class="relative inline-flex items-center justify-between gap-1 px-1.5 py-1 rounded border border-slate-200 bg-white text-[11px] text-slate-700 w-[76px] hover:border-blue-400">
                   <span>${formatDDMMYY(o.etd)}</span>
                   <i data-lucide="calendar" class="w-3 h-3 text-slate-400 shrink-0"></i>
                   <input type="date" data-action="etd" data-id="${escapeHTML(o.id)}" value="${escapeHTML(o.etd)}" class="opacity-0 absolute inset-0 w-full h-full cursor-pointer" />
                 </div>`}
               </td>
               <td class="py-2 px-1 whitespace-nowrap">
-                ${o.split ? `<span title="See dates in Shipments">By shipment</span>` : `<div title="${(o.exemption && o.exemption !== 'No Delay') ? 'Delayed +' + (o.delayDays || 0) + 'd (' + escapeHTML(o.exemption) + ')' : 'On Schedule'}" class="relative inline-flex items-center justify-between gap-1 px-1.5 py-1 rounded border ${(o.exemption && o.exemption !== 'No Delay') ? 'border-rose-400 bg-rose-50 text-rose-700' : 'border-slate-200 bg-white text-slate-800'} text-[11px] font-semibold w-[76px] hover:border-blue-400">
+                ${o.split ? `<span title="See dates in Shipments">${o.split.legs.some(leg=>validMilestone(leg.eta))?'By shipment':'Not scheduled'}</span>` : `<div title="${(o.exemption && o.exemption !== 'No Delay') ? 'Delayed +' + (o.delayDays || 0) + 'd (' + escapeHTML(o.exemption) + ')' : 'On Schedule'}" class="relative inline-flex items-center justify-between gap-1 px-1.5 py-1 rounded border ${(o.exemption && o.exemption !== 'No Delay') ? 'border-rose-400 bg-rose-50 text-rose-700' : 'border-slate-200 bg-white text-slate-800'} text-[11px] font-semibold w-[76px] hover:border-blue-400">
                   <span>${formatDDMMYY(o.eta)}</span>
                   <i data-lucide="calendar" class="w-3 h-3 ${(o.exemption && o.exemption !== 'No Delay') ? 'text-rose-500' : 'text-slate-400'} shrink-0"></i>
                   <input type="date" data-action="eta" data-id="${escapeHTML(o.id)}" value="${escapeHTML(o.eta)}" class="opacity-0 absolute inset-0 w-full h-full cursor-pointer" />
@@ -1582,7 +1661,7 @@
                 </select>`}
               </td>
               <td class="py-2 px-1 text-xs work-wrap">
-                ${Object.entries(attention(o,today)).filter(([,yes]) => yes).map(([key]) => '<span class="work-pill">' + attentionLabels[key] + '</span>').join('')}
+                ${Object.entries(attention(o,today)).filter(([,yes]) => yes).map(([key]) => '<span class="work-pill '+(key==='late'?'work-red':'work-amber')+'">' + attentionLabels[key] + '</span>').join('')}
                 ${o.followUpOwner ? '<div class="font-semibold">' + escapeHTML(o.followUpOwner) + '</div>' : ''}
                 ${o.nextAction ? '<div>' + escapeHTML(o.nextAction) + '</div>' : ''}
               </td>
@@ -1621,16 +1700,16 @@
         const savedOrigin = item?.origin || '';
         // Never guess a country from a supplier name or from this import.
         origin.value = savedOrigin && ![...origin.options].some(option => option.value === savedOrigin)
-          ? 'OTHER' : (savedOrigin || knownSupplierOrigin(byId('f-supplier').value));
+          ? 'OTHER' : savedOrigin;
         byId('f-ready-date').value = item?.readyDate || '';
         document.getElementById('f-payment').value = item ? item.payment : 'L/C 60 Days';
         document.getElementById('f-mode').value = item ? item.mode : 'SEA';
         populateModalCarrier(item ? item.mode : 'SEA', item ? item.carrier : 'MSC');
-        document.getElementById('f-etd').value = item ? item.etd : new Date().toISOString().slice(0, 10);
-        document.getElementById('f-eta').value = item ? item.eta : new Date().toISOString().slice(0, 10);
+        document.getElementById('f-etd').value = item ? item.etd : '';
+        document.getElementById('f-eta').value = item ? item.eta : '';
         document.getElementById('f-inhouse').value = item ? (item.inHouse || '') : '';
         document.getElementById('f-exemption').value = item ? (item.exemption || 'No Delay') : 'No Delay';
-        document.getElementById('f-status').value = item ? item.status : 'In Transit';
+        document.getElementById('f-status').value = item ? item.status : 'In Production';
         document.getElementById('f-status').disabled = Boolean(item?.split);
         document.getElementById('f-status').title = item?.split ? 'Tracked from received quantity in Shipments' : '';
         document.getElementById('f-buyer').value = item ? (item.buyer || '') : '';
@@ -1652,7 +1731,7 @@
           'Supplier': o.supplier,
           'Ready Date': o.readyDate || '',
           'Mode of Payment': o.payment,
-          'Origin': o.origin || SUPPLIER_ORIGIN[o.supplier] || 'CN',
+          'Origin': o.origin ?? '',
           'Mode': o.mode,
           'ETD': o.etd || '',
           'ETA': o.eta || '',
@@ -1759,7 +1838,7 @@
               focus: String(r['FOCUS Ref'] || r['FOCUS'] || '').trim(),
               supplier: String(r['Supplier'] || '').trim(),
               readyDate: importDate(r['Ready Date'], date1904),
-              origin: String(r['Origin'] || 'CN').trim().toUpperCase(),
+              origin: String(r['Origin'] ?? '').trim(),
               payment: String(r['Mode of Payment'] || r['Payment'] || 'L/C 60 Days').trim(),
               mode: String(r['Mode'] || 'SEA').trim().slice(0, 3).toUpperCase(),
               etd: importDate(r['ETD'], date1904),
@@ -1770,7 +1849,7 @@
               buyer: String(r['Buyer Name'] || r['Buyer'] || '').trim(),
               usd: Number(r['Invoice Value (USD)'] || r['USD'] || 0) || 0,
               paid: String(r['Payment Status'] || '').toLowerCase() === 'paid' ? 'Paid' : 'Pending',
-              status: String(r['Shipment Status'] || 'In Transit').trim(),
+              status: String(r['Shipment Status'] || 'In Production').trim(),
               ...(teamAdditions ? {followUpOwner: String(r['Follow-up Owner'] || '').trim().slice(0,254),
                 nextAction: String(r['Next Action'] || '').trim().slice(0,300)} : {})
             }));
@@ -1876,7 +1955,7 @@
           newInp.classList.add('hidden');
           newInp.required = false;
         }
-        byId('f-origin').value = knownSupplierOrigin(e.target.value);
+        byId('f-origin').value = ''; // New supplier selection never assigns a country automatically.
       });
 
       byId('orders-tbody').addEventListener('change', async event => {

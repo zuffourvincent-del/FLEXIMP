@@ -28,6 +28,37 @@
   function current(t){return !!role()&&t.epoch===getEpoch()&&t.req===req&&dialog.open;}
   const must=async p=>{const {data,error}=await p;if(error)throw new Error(error.message||'Request failed');return data;};
   const tell=e=>msg(e?.message||'Could not complete the request.');
+  // The history switch includes superseded files for all members, and archived
+  // files for Admin only. Text indexing is explicit, private, and optional.
+  const historyLabel=$('documents-archive-label').querySelector('span');
+  historyLabel.replaceChildren($('documents-archived'),document.createTextNode(' Include past versions (archived: Admin only)'));
+  $('documents-search').placeholder='YPO / BL / supplier / filename / indexed text';
+  const indexPanel=node('section',undefined,'my-3 rounded-lg border border-slate-200 p-3');
+  const indexTitle=node('h3',undefined,'text-sm font-bold');
+  const indexHint=node('p','Paste the document text or locally generated OCR here. The private index is searchable by YDT members; it is not an automatic or verified transcription. Saving replaces the previous search text.','doc-muted');
+  const indexForm=node('form'), indexLabel=node('label','Searchable text (max 80,000 characters)');
+  const indexText=node('textarea');indexText.maxLength=80000;indexText.rows=6;indexText.className='w-full border rounded p-2';indexLabel.append(indexText);
+  const indexSave=node('button','Save search text','doc-primary');indexSave.type='submit';
+  const indexCancel=node('button','Cancel');indexCancel.type='button';
+  indexForm.append(indexLabel,indexSave,indexCancel);indexPanel.append(indexTitle,indexHint,indexForm);
+  list.before(indexPanel);indexPanel.hidden=true;let indexing=null;
+  function clearIndex(){indexPanel.hidden=true;indexing=null;indexText.value='';}
+  indexCancel.addEventListener('click',clearIndex);
+  function startIndex(d){
+   if(!editor()||busy||!dialog.open||!cloud.documentIndex||d.is_current!==true)return;
+   indexing=d;indexTitle.textContent='Index '+d.filename+' · v'+d.version;indexText.value='';
+   indexPanel.hidden=false;indexText.focus();
+  }
+  indexForm.addEventListener('submit',async e=>{
+   e.preventDefault();if(!editor()||busy||!dialog.open||!indexing)return;
+   const d=indexing,text=indexText.value;
+   if(!window.confirm(text.trim()?'Save replacement search text for '+d.filename+'?':'Clear indexed search text for '+d.filename+'?'))return;
+   const t=token();busy=true;buttons();
+   try{const done=await must(cloud.documentIndex(d.id,text));if(!done)throw new Error('The document is no longer current. Refresh and review.');
+    if(current(t)){clearIndex();busy=false;void load();}
+   }catch(e){if(current(t))tell(e);}
+   finally{if(current(t)){busy=false;buttons();}}
+  });
   for(const t of types){$('documents-filter').append(option(t,t));$('document-category').append(option(t,t));}
   function ordersOptions(){
    const sel=$('document-order'), old=selected||sel.value;
@@ -48,7 +79,7 @@
    $('document-order').disabled=!!selected;$('document-category').disabled=false;$('document-shipment').disabled=false;
   }
   function close(){
-   req++;busy=false;next=false;resetVersion();$('documents-upload-form').reset();$('documents-search-form').reset();
+   req++;busy=false;next=false;clearIndex();resetVersion();$('documents-upload-form').reset();$('documents-search-form').reset();
    $('documents-archived').checked=false;list.replaceChildren();$('documents-checks').replaceChildren();msg('');
    if(dialog.open)dialog.close();selected=null;
   }
@@ -68,17 +99,31 @@
     counts=Object.fromEntries(getOrders().map(o=>[o.id,Number(Object.hasOwn(data||{},o.id)?data[o.id]:0)||0]));paintCounts();
    }catch{}finally{if(t===countReq)countBusy=false;}
   }
-  function buttons(){ $('document-upload').disabled=busy; $('documents-refresh').disabled=busy; $('documents-more').hidden=!next; $('documents-more').disabled=busy; }
+  function buttons(){ $('document-upload').disabled=busy; $('documents-refresh').disabled=busy; $('documents-more').hidden=!next; $('documents-more').disabled=busy;indexSave.disabled=busy;indexText.disabled=busy;indexCancel.disabled=busy; }
   async function checklist(t){
    $('documents-checklist').hidden=!selected;
    if(!selected)return;
    const id=selected;
    try{const c=await must(cloud.documentChecklist(id));if(!current(t)||selected!==id)return;
-    $('documents-checks').replaceChildren(...types.filter(x=>x!=='Other').map(x=>node('span',(c[x]?'✓ ':'○ ')+x+(c[x]?' ('+c[x]+')':''),'doc-check'+(c[x]?' present':''))));
+    const order=getOrders().find(o=>o.id===id);
+    const split=c.split_order===true||!!order?.split;
+    const checks=types.filter(x=>x!=='Other'&&(!split||x!=='BL / AWB')).map(x=>node('span',(c[x]?'✓ ':'○ ')+x+(c[x]?' ('+c[x]+')':''),'doc-check'+(c[x]?' present':'')));
+    if(split){
+     const legs=c.shipment_checks;
+     if(!Array.isArray(legs))checks.push(node('p','Per-shipment transport checklist unavailable.','doc-muted'));
+     else if(!legs.length)checks.push(node('span','○ BL / AWB — no shipment scheduled','doc-check'));
+     else for(const l of legs){
+      const mode=String(l.mode||'').toUpperCase(), kind=mode==='AIR'?'AWB':mode==='SEA'?'BL':'BL / AWB';
+      const label=kind+' · '+(l.ref||l.id||'Shipment');
+      checks.push(node('span',(l.count?'✓ ':'○ ')+label+(l.count?' ('+l.count+')':''),'doc-check'+(l.count?' present':'')));
+     }
+     if(c.unlinked_transport>0)checks.push(node('p',c.unlinked_transport+' transport document(s) not linked to a current shipment; review links.','doc-muted'));
+    }
+    $('documents-checks').replaceChildren(...checks);
    }catch{if(current(t))$('documents-checks').replaceChildren(node('p','Checklist unavailable.','doc-muted'));}
   }
   function startVersion(d){
-   if(!editor()||busy||!getOrders().some(o=>o.id===d.order_id))return;
+   if(!editor()||busy||d.is_current!==true||d.shipment_needs_review||!getOrders().some(o=>o.id===d.order_id))return;
    previous=d;$('documents-upload-box').open=true;$('document-order').value=d.order_id;shipmentsOptions();
    $('document-shipment').value=d.shipment_id||'';$('document-shipment').disabled=true;
    $('document-order').disabled=true;$('document-category').value=d.category;$('document-category').disabled=true;
@@ -92,15 +137,19 @@
    const row=node('article',undefined,'doc-row');
    const left=node('div'),data=node('div'),acts=node('div');
    const title=node('strong',d.filename);left.append(title,node('p',d.category+' · v'+d.version+' · '+size(d.size_bytes),'doc-muted'));
-   if(d.status!=='active')left.append(node('p',d.status==='pending'?'Upload unfinished':'Archived','doc-muted'));
-   data.append(node('strong',d.order_ref),node('p',d.supplier,'doc-muted'),node('p',d.shipment_ref?'Shipment: '+d.shipment_ref:'Order level','doc-muted'));
+   left.append(node('p',d.status==='pending'?'Upload unfinished':d.status==='archived'?'Archived':d.is_current===true?'Current version':'Past version','doc-muted'));
+   if(d.status==='active')left.append(node('p',d.has_search_text?'Search text indexed':'Not text-indexed','doc-muted'));
+   data.append(node('strong',d.order_ref),node('p',d.supplier,'doc-muted'),node('p',d.shipment_id?'Shipment: '+(d.shipment_current_ref||d.shipment_ref||d.shipment_id):'Order level','doc-muted'));
+   if(d.shipment_needs_review)data.append(node('p','Shipment link no longer exists — review manually.','doc-muted'));
+   else if(d.shipment_ref&&d.shipment_current_ref&&d.shipment_ref!==d.shipment_current_ref)data.append(node('p','Original shipment ref: '+d.shipment_ref,'doc-muted'));
    if(d.reference)data.append(node('p','Ref: '+d.reference,'doc-muted'));
    data.append(node('p','By '+d.created_email+' · '+date(d.uploaded_at||d.created_at),'doc-muted'));
    if(d.archived_at)data.append(node('p','Archived by '+d.archived_email+' · '+date(d.archived_at),'doc-muted'));
    if(d.status==='active'||d.status==='archived'){
     if(d.mime==='application/pdf'||d.mime.startsWith('image/'))acts.append(action('Open',()=>void download(d,true),'doc-primary'));
     acts.append(action('Download',()=>void download(d,false)));
-    if(editor()&&d.status==='active')acts.append(action('New version',()=>startVersion(d)));
+    if(editor()&&d.is_current===true&&!d.shipment_needs_review)acts.append(action('New version',()=>startVersion(d)));
+    if(editor()&&d.is_current===true&&cloud.documentIndex)acts.append(action(d.has_search_text?'Replace search text':'Index text',()=>startIndex(d)));
     if(admin()&&d.status==='active')acts.append(action('Archive',()=>void archive(d)));
    }else if(d.status==='pending'&&editor()){
     acts.append(action('Finish upload',()=>void finishPending(d)),action('Cancel unfinished',()=>void cancelPending(d)));
@@ -112,7 +161,7 @@
    const t={epoch:getEpoch(),req:++req};busy=true;buttons();
    if(!append){offset=0;list.replaceChildren();next=false;}msg('Loading documents…');
    try{
-    const rows=await must(cloud.documents({p_order:selected,p_query:$('documents-search').value.trim(),p_category:$('documents-filter').value,p_archive:admin()&&$('documents-archived').checked,p_offset:offset}));
+    const rows=await must(cloud.documents({p_order:selected,p_query:$('documents-search').value.trim(),p_category:$('documents-filter').value,p_archive:$('documents-archived').checked,p_offset:offset}));
     if(!current(t))return;
     if(!Array.isArray(rows))throw new Error('Invalid document list response.');
     const page=rows.slice(0,100);for(const d of page)render(d);
@@ -127,7 +176,7 @@
    if(dialog.open)close();
    selected=id;resetVersion();ordersOptions();$('documents-title').textContent=id?'Documents — '+(getOrders().find(o=>o.id===id)?.ypo||'Order'):'YDT Document Center';
    $('documents-upload-box').hidden=!editor();$('documents-upload-box').open=false;
-   $('documents-archive-label').hidden=!admin();$('documents-checklist').hidden=!id;
+   $('documents-archive-label').hidden=false;$('documents-checklist').hidden=!id;
    dialog.showModal();void load();void refreshCounts();
   }
   async function download(d,preview){
@@ -164,11 +213,11 @@
     resetVersion();$('documents-upload-form').reset();ordersOptions();$('documents-upload-box').open=false;
    }catch(e){
     if(current(t)){if(reserved)try{await cloud.documentCancel(reserved.id);}catch{} if(current(t))tell(new Error('Upload not completed. '+e.message+' Use Refresh to retry any unfinished upload.'));}
-   }finally{if(current(t)){busy=false;buttons();if(completed){void load();void refreshCounts(true);}}}
+   }finally{if(current(t)){busy=false;buttons();if(completed){void load();void refreshCounts(true);window.dispatchEvent(new Event('ydt-documents-changed'));}}}
   }
   async function finishPending(d){
    if(!editor()||busy)return;const t=token();busy=true;buttons();
-   try{await must(cloud.documentFinish(d.id));if(current(t)){busy=false;void load();void refreshCounts(true);}}
+   try{await must(cloud.documentFinish(d.id));if(current(t)){busy=false;void load();void refreshCounts(true);window.dispatchEvent(new Event('ydt-documents-changed'));}}
    catch(e){if(current(t))tell(e);}
    finally{if(current(t)){busy=false;buttons();}}
   }
@@ -181,7 +230,7 @@
   async function archive(d){
    if(!admin()||busy||!window.confirm('Archive '+d.filename+' v'+d.version+'? The original will be retained in Admin history.'))return;
    const t=token();busy=true;buttons();
-   try{await must(cloud.documentArchive(d.id));if(current(t)){busy=false;void load();void refreshCounts(true);}}
+   try{await must(cloud.documentArchive(d.id));if(current(t)){busy=false;void load();void refreshCounts(true);window.dispatchEvent(new Event('ydt-documents-changed'));}}
    catch(e){if(current(t))tell(e);}
    finally{if(current(t)){busy=false;buttons();}}
   }
@@ -199,3 +248,4 @@
   return {open,clear,paintCounts,refreshCounts};
  };
 })();
+
